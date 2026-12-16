@@ -1,0 +1,42 @@
+# ============================================================================
+# Local development infrastructure for the Meetly AI backend.
+#
+#   docker compose up -d      -> starts MongoDB + Redis in the background
+#   docker compose down       -> stops them (data stays in the named volumes)
+#   docker compose down -v     -> stops them AND deletes the data volumes
+#
+# Phase 1 only needs MongoDB. Redis is included now so Phase 4 (BullMQ
+# background jobs) can be started without touching this file again.
+# ============================================================================
+services:
+  mongo:
+    image: mongo:7
+    container_name: meetly-mongo
+    restart: unless-stopped
+    ports:
+      - "27017:27017"
+    volumes:
+      - meetly-mongo-data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: meetly-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - meetly-redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  meetly-mongo-data:
+  meetly-redis-data:

@@ -1,0 +1,225 @@
+================================================================================
+MEETLY AI - FRONTEND FEATURE LIST
+================================================================================
+Project : Meetly AI (AI Meeting Summarizer) - Frontend
+Location: Mern project/Meetly AI/Frontend
+Stack   : React 19 + TypeScript + Vite + Tailwind CSS + React Router 7
+          Lucide Icons + Recharts
+Type    : Premium SaaS dashboard UI, all data mocked / simulated on the client
+Last checked: build passes (tsc + vite), 0 type errors, 0 lint errors
+
+
+--------------------------------------------------------------------------------
+1. APPLICATION SHELL
+--------------------------------------------------------------------------------
+- Responsive layout: fixed sidebar on large screens (lg+), off-canvas drawer on
+  small screens opened from a hamburger button in the topbar.
+- Sidebar navigation:
+    * Dashboard          -> /
+    * Meetings           -> /meetings
+    * AI Notes           -> /notes
+    * Action Items       -> /action-items
+    * Settings (bottom)  -> /settings
+    * Logo at top, user profile block at the bottom.
+- Active route is highlighted; clicking a link auto-closes the mobile drawer.
+- Topbar: menu button, global search field, notifications bell, "New meeting"
+  primary action, user avatar.
+- Route changes close the drawer and scroll the window back to the top.
+- 404 / Not Found page for unmatched routes.
+- Toast notification system (success/info feedback for user actions).
+
+
+--------------------------------------------------------------------------------
+2. DASHBOARD PAGE (/)
+--------------------------------------------------------------------------------
+- Dynamic greeting heading ("Good morning/afternoon/evening, Alex") with the
+  current date displayed above it.
+- Subtitle: "Here's an overview of your meetings."
+- Primary CTA: "Start a Meeting" (navigates to /record) + "View meetings".
+- Four stat cards:
+    * Total meetings   (with "N in the last 7 days" hint)
+    * Hours recorded   (aggregated from all meeting durations)
+    * Summaries generated (completed meetings)
+    * Pending action items (with overdue trend badge when applicable)
+- Weekly meeting activity chart (Recharts), 8-week series of meetings + hours.
+- Quick-start recording card (shortcut into the recorder).
+- Recent meetings table (latest 5) with link to full list.
+- Upcoming action items panel with working completion checkboxes.
+
+
+--------------------------------------------------------------------------------
+3. RECORDING PAGE (/record)
+--------------------------------------------------------------------------------
+Recording interface with a two-column layout:
+  Left  -> controls, timer, waveform
+  Right -> live transcript panel
+
+- Editable meeting title field.
+- Live recording timer (mm:ss) driven by a 1-second interval.
+- Microphone selector (mock device list; locked while recording).
+- Animated audio waveform visualization that reacts to the recording state.
+- Status pill showing one of four states:
+    * Idle       - "Ready to record"
+    * Recording  - red pulsing indicator
+    * Paused     - amber indicator
+    * Processing - brand pulsing indicator
+- Controls: Start recording, Pause, Resume, "Stop & summarize".
+- Participant avatars shown for the current session.
+- Security/privacy reassurance line ("encrypted in transit...").
+
+Live transcript panel:
+- Speaker labels, timestamps and streaming text lines.
+- Lines are appended automatically every 5 seconds of "recording".
+- Auto-scroll toggle (scrolls to newest line when enabled).
+- Search within the transcript.
+- Empty state before recording starts.
+
+Processing screen (after Stop):
+- Four sequential simulated steps, each with label + description:
+    1. Processing audio
+    2. Generating transcript
+    3. Analyzing meeting
+    4. Creating AI summary
+- Progress indicator advancing through the steps.
+- On completion, a new meeting is created from the recording and the user is
+  sent to its summary page.
+
+
+--------------------------------------------------------------------------------
+4. MEETING SUMMARY PAGE (/meetings/:id)
+--------------------------------------------------------------------------------
+- Meeting header: back link, editable title (pencil -> inline edit + save),
+  date, duration, participant avatars with count.
+- Actions: Download (exports the meeting as a plain-text file) and Share
+  (opens a share modal with a copyable link).
+- Sections:
+    * AI Summary        - generated paragraph, "Generated" badge, Regenerate
+                          button with loading state, segment/point/decision
+                          counters.
+    * Key discussion points - bulleted list.
+    * Decisions made        - checkmarked list.
+    * Action items          - cards with task, assignee avatar, due date and a
+                              working completion checkbox; empty state when
+                              there are none; "Manage all" link to /action-items.
+- Notes editor: editable free-text notes saved back to the meeting.
+- Full transcript section: speaker + timestamp + text, search with highlighted
+  matches, click-a-timestamp to jump to that moment, copy controls.
+- "Meeting not found" empty state for bad/unknown ids.
+
+
+--------------------------------------------------------------------------------
+5. MEETINGS PAGE (/meetings)
+--------------------------------------------------------------------------------
+- Search meetings (matches title, summary, participant names, key points).
+- Filter by date: all / last 7 / 30 / 90 days.
+- Filter by duration: all / short (<30 min) / medium (30-60 min) / long (>60 min).
+- Sort: newest first / oldest first.
+- Reset/clear-filters action (only shown when a filter is active).
+- Pagination (6 rows per page) with page numbers and result count.
+- Table columns: title, date, duration, status badge, summary preview, actions.
+- Skeleton loading state on first render (simulated fetch delay).
+- Delete confirmation modal; deletion removes the meeting and shows a toast.
+- Empty state with a "clear filters" escape hatch when filters return nothing.
+
+
+--------------------------------------------------------------------------------
+6. AI NOTES PAGE (/notes)
+--------------------------------------------------------------------------------
+- Aggregated view across all meetings.
+- Search/filter notes content.
+- Navigate into a meeting's summary.
+- Empty state when no notes exist.
+
+
+--------------------------------------------------------------------------------
+7. ACTION ITEMS PAGE (/action-items)
+--------------------------------------------------------------------------------
+- Tabs: All / Pending / Completed / Overdue, each with a live count.
+- Filter by meeting (dropdown, only meetings that have items).
+- Filter by assignee (dropdown, derived from data).
+- Search by task text or meeting title.
+- Sort by due date ascending / descending.
+- Each row: checkbox to toggle completion (works instantly), task text, assignee
+  avatar, meeting reference, due-date label with overdue highlighting.
+- Edit modal: change task, assignee, due date; save updates state and toasts.
+- Distinct empty states per tab.
+
+
+--------------------------------------------------------------------------------
+8. SETTINGS PAGE (/settings)
+--------------------------------------------------------------------------------
+Section switcher (no full page reload) with five panels:
+- Profile        - name, email, role, avatar, save action.
+- Recording      - default meeting name, auto-record, default duration,
+                   retention/quality toggles.
+- Microphone     - device picker, input volume slider, "Test microphone"
+                   (simulated level meter), noise suppression toggle.
+- AI preferences - summary length, tone, language, which sections to generate,
+                   action-item extraction toggle.
+- Account        - password, connected calendar, notifications, danger zone
+                   (delete account confirmation).
+Each section is built from reusable "SectionCard" + "SettingRow" primitives and
+has its own save button with toast feedback.
+
+
+--------------------------------------------------------------------------------
+9. CROSS-CUTTING / FUNCTIONAL BEHAVIOURS
+--------------------------------------------------------------------------------
+- All sidebar and in-page navigation works (7 routes + 404).
+- State is persisted to localStorage under the key "meetly.meetings.v1"; the
+  app falls back to seed data if storage is empty, corrupted or unavailable.
+- Action item checkboxes work everywhere (dashboard, summary, action items).
+- Search and filtering work against mock data on meetings and action items.
+- Modals: delete meeting, share meeting, edit action item, confirm account
+  deletion.
+- Loading states: skeleton tables, spinner buttons, processing steps.
+- Empty states: meetings, notes, action items (per tab), transcript, summary.
+- Download export builds a formatted plain-text file (summary, decisions,
+  action items, notes, full transcript) and triggers a browser download.
+- Clipboard copy with a fallback path for browsers without the async API.
+- Realistic mock data: 20+ seeded meetings with participants, transcripts,
+  key points, decisions, action items and notes; demo user "Alex Morgan".
+
+
+--------------------------------------------------------------------------------
+10. DESIGN SYSTEM / UI QUALITY
+--------------------------------------------------------------------------------
+- Clean light theme: slate/white backgrounds, minimal 1px borders, soft shadows.
+- Indigo/violet "brand" accent palette (brand-50 ... brand-900) defined once in
+  the Tailwind config; custom shadows named card / lift / popover.
+- Inter font stack, tight letter-spacing headings.
+- Reusable UI primitives: Button (5 variants, 4 sizes) + LinkButton, Card /
+  CardHeader / SectionHeading, Badge + StatusBadge, Avatar + AvatarStack, Modal,
+  EmptyState, Field (label, input, select, search input), SegmentedControl,
+  Skeleton, HighlightedText.
+- Subtle animations: fade-in, fade-in-up, scale-in, pulse-ring, shimmer.
+- Responsive from mobile (single column, drawer nav) to wide desktop
+  (max-width 1240px content, 4-up stat grid).
+
+
+--------------------------------------------------------------------------------
+11. PROJECT STRUCTURE (what lives where)
+--------------------------------------------------------------------------------
+  src/
+    pages/         8 route-level screens
+    components/    layout, ui, dashboard, meetings, recording, summary,
+                    actions, settings (7 groups, ~35 components)
+    layouts/       AppLayout (sidebar + topbar + routed outlet)
+    hooks/         useMeetings (global state), useRecordingSimulation,
+                   useToast
+    data/          seed meetings, recording mock data, team members
+    types/         shared TypeScript models
+    utils/         format, export, activity chart, new-meeting builder, cn
+
+
+--------------------------------------------------------------------------------
+12. KNOWN LIMITS / TODO
+--------------------------------------------------------------------------------
+- No backend: all data is mock and lives in the browser only.
+- Recording is simulated (no microphone access, no real audio capture).
+- Lint reports 14 React warnings (setState-in-effect, Date called in render,
+  fast-refresh exports) - warnings only, none block the build.
+- Bundle is a single 1.1 MB chunk (Recharts); route-level code splitting is
+  not applied yet.
+- Greeting is time-based, so it is not literally "Good morning" all day.
+================================================================================

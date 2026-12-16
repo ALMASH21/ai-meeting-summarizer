@@ -1,0 +1,1174 @@
+================================================================================
+MEETLY AI - BACKEND PROGRESS LOG
+================================================================================
+Project : Meetly AI (AI Meeting Summarizer) - Backend
+Location: Mern project/Meetly AI/Backend
+Date    : 2026-11-28
+Scope   : Phases 4 + 5 + 6 of the 6-phase backend plan
+Status  : ALL 6 PHASES COMPLETE - 119/119 tests passing
+Companion files: ARCHITECTURE.txt (design), README.md (how to run)
+
+
+================================================================================
+PHASE STATUS TABLE
+================================================================================
+  Phase 1  Project setup, MongoDB, authentication, meeting CRUD     [ DONE  ]
+  Phase 2  Socket.IO + real-time audio streaming                    [ DONE  ]
+  Phase 3  Speech-to-text integration + transcript storage          [ DONE  ]
+  Phase 4  Redis + BullMQ background processing                     [ DONE  ]
+  Phase 5  AI summaries, decisions, action items                    [ DONE  ]
+  Phase 6  Search, exports, security hardening, test coverage       [ DONE  ]
+
+All six phases are implemented and covered by tests. Dev/test runs with zero
+infrastructure: inline queue (no Redis), stub STT/AI (no API key) and local
+storage (no S3). Production switches each one with an env var.
+
+History of the seams:
+  Phase 2 built the event pipeline; Phase 3 swapped in the speech engine behind
+  a provider interface. Phase 4 moved that pipeline off the socket request path
+  into a queue/worker WITHOUT changing a single event name. Phase 5 added a
+  second job (summary) and Phase 6 added storage, search, exports, monitoring
+  and the security suite.
+
+
+================================================================================
+PHASE 1 REPORT - WHAT WAS BUILT
+================================================================================
+
+1) FILES CREATED (41 files, excluding the generated package-lock.json)
+--------------------------------------------------------------------------------
+Config / project
+  package.json              deps + scripts (start, dev, test), jest config
+  .gitignore                node_modules, .env, logs, coverage
+  .env.example              every env var documented - copy to .env
+  docker-compose.yml        MongoDB 7 + Redis 7 (Redis ready for Phase 4)
+  README.md                 setup, run, API tables, troubleshooting
+  ARCHITECTURE.txt          full design document
+  PROGRESS.txt              this file
+
+Source (src/) - 24 files
+  src/server.js             entry point: connect DB -> listen -> graceful
+                            shutdown (SIGINT/SIGTERM, 10s drain timeout)
+  src/app.js                createApp(): helmet, CORS, body limit, rate limit,
+                            routes, 404, error handler - NO DB connection so
+                            tests can import it
+
+  src/config/env.js         reads .env ONCE; throws in production when
+                            JWT_SECRET / MONGO_URI are missing; parses CORS
+                            origin list and rate limits
+  src/config/db.js          mongoose connect/disconnect lifecycle
+
+  src/models/serialize.js   toJSON transform: _id -> id, strips __v
+  src/models/User.js        unique lowercase email, bcrypt password with
+                            select:false, toPublic() that cannot leak password
+  src/models/Meeting.js     aggregate root mirroring the frontend type;
+                            nested participants / actionItems / transcript
+                            as _id:false subdocuments with UUID ids;
+                            3 indexes: {owner,date}, {owner,status}, text
+
+  src/repositories/userRepository.js     users collection access
+  src/repositories/meetingRepository.js  meetings collection access; every
+                            query carries { owner } - THE security boundary
+
+  src/services/authService.js    register/login/me: bcrypt cost 12, JWT
+                            signing, dummy-hash compare so unknown-email and
+                            wrong-password responses are identical (timing)
+  src/services/meetingService.js CRUD + action items, editable-field
+                            whitelist, owner never read from request body
+
+  src/controllers/authController.js      thin HTTP adapter
+  src/controllers/meetingController.js   thin HTTP adapter (owner = req.user)
+
+  src/routes/index.js        mounts /health, /auth (strict rate limit),
+                            /meetings
+  src/routes/auth.routes.js  register, login, me
+  src/routes/meeting.routes.js CRUD + nested action-item routes
+
+  src/middlewares/auth.js      protect: Bearer JWT -> verify -> load user ->
+                            req.user (rejects missing/deactivated accounts)
+  src/middlewares/validate.js  express-validator errors -> one 400 envelope
+  src/middlewares/errors.js    notFound + centralized error handler that maps
+                            mongoose ValidationError -> 400, CastError -> 404,
+                            11000 -> 409, body too large -> 413, anything
+                            else -> opaque 500 (stack only in the log)
+  src/middlewares/rateLimit.js apiLimiter (300/15min) + authLimiter (50/15min)
+  src/middlewares/cors.js      origin allowlist, fails closed in production
+
+  src/validators/auth.validators.js     register/login chains
+  src/validators/meeting.validators.js list/create/update/action-item chains
+                            incl. "empty PATCH body" rejection
+
+  src/utils/errors.js        AppError hierarchy + ok() envelope
+  src/utils/asyncHandler.js  catches async rejections (Express 4)
+  src/utils/logger.js        leveled JSON logger, redacts password/token/secret
+
+Tests (tests/) - 7 files
+  tests/globalSetup.js       boots in-memory MongoDB, exports MONGO_URI
+  tests/globalTeardown.js    stops it
+  tests/setup.js             NODE_ENV=test, fixed JWT secret, rate limits off
+  tests/helpers.js           connect/reset/disconnect + register() +
+                            authedUser() factories + meeting payload builder
+  tests/auth.test.js         12 tests
+  tests/meetings.test.js     20 tests
+  tests/ownership.test.js     8 tests
+
+
+2) ARCHITECTURE DECISIONS (and why)
+--------------------------------------------------------------------------------
+a) Layered: routes -> controllers -> services -> repositories -> models.
+   Business logic never sits in a controller; only repositories build queries.
+   Result: Socket.IO (Phase 2) and job workers (Phase 4) can reuse the same
+   services instead of duplicating rules.
+
+b) Ownership enforced in the repository filter ({_id, owner}) rather than as
+   a controller "if". It is then impossible to write a query that forgets the
+   owner. Foreign/unknown/deleted ids all answer 404 (not 403) so meeting ids
+   cannot be enumerated across accounts.
+
+c) Meeting is an AGGREGATE: participants, action items and transcript are
+   subdocuments inside the meeting, not separate collections. They are always
+   read and written together, a meeting has a handful of each, and "open
+   meeting -> render summary" stays a single query.
+
+d) Subdocuments use _id:false + a UUID `id` field, matching the frontend
+   TypeScript types exactly - the client can switch from localStorage to this
+   API without touching any page (no id-mapping layer needed).
+
+e) createApp() is separated from server.js. Tests import the app and run it
+   against an in-memory MongoDB with no mocked modules - the real middleware
+   stack, real validators, real queries.
+
+f) Tests use mongodb-memory-server instead of the Docker Mongo so `npm test`
+   works on any machine/CI with Docker stopped. docker-compose.yml still
+   provides Mongo (Phase 1 dev) and Redis (Phase 4).
+
+g) Passwords: bcrypt cost 12, `select:false`, plus a dummy-hash compare for
+   unknown emails so login timing does not reveal which accounts exist.
+
+h) Config validated once in config/env.js; production refuses to boot without
+   JWT_SECRET / MONGO_URI, dev gets a loud warning instead of a silent insecure
+   default.
+
+i) Field whitelist on every write (EDITABLE_FIELDS): unknown client keys are
+   dropped, `owner` can never be set from a payload.
+
+j) Deliverable-as-baseline security already in Phase 1 because the API is
+   unusable without it: helmet, CORS allowlist, rate limiting (global + auth),
+   request validation, centralized errors, body size cap, env secrets,
+   logging with redaction, graceful shutdown, indexes. Full hardening
+   (security test suite, object storage, query tuning) stays in Phase 6.
+
+
+3) COMPLETED APIS (all live under /api/v1, JSON envelope)
+--------------------------------------------------------------------------------
+  GET    /health                       liveness probe, no auth
+  POST   /auth/register                {name,email,password} -> 201 {user,token}
+  POST   /auth/login                   {email,password}       -> 200 {user,token}
+  GET    /auth/me                      Bearer token           -> 200 {user}
+
+  GET    /meetings                     ?page&limit&sort&status -> 200 [meetings]+meta
+  GET    /meetings/:id                 owner only             -> 200 | 404
+  POST   /meetings                     {title,...}            -> 201
+  PATCH  /meetings/:id                 whitelisted fields     -> 200 | 400 | 404
+  DELETE /meetings/:id                                          -> 200 | 404
+  POST   /meetings/:id/action-items    {task,assignee?,...}   -> 201
+  PATCH  /meetings/:id/action-items/:itemId  {completed} / {task,assignee,dueDate}
+  DELETE /meetings/:id/action-items/:itemId                     -> 200 | 404
+
+  Error contract: {success:false,error:{message,code,details?,stack?}}
+  codes: validation_error, unauthorized, not_found, conflict, bad_request,
+         payload_too_large, too_many_requests, internal_error
+
+
+4) TEST RESULTS
+--------------------------------------------------------------------------------
+  $ npm test
+
+  PASS  tests/auth.test.js        (12 tests)
+  PASS  tests/meetings.test.js     (20 tests)
+  PASS  tests/ownership.test.js     (8 tests)
+
+  Test Suites: 3 passed, 3 total
+  Tests:      40 passed, 40 total
+  Time:       ~18s   (in-memory MongoDB, no external services)
+
+  What the suite proves:
+    - registration, duplicate email -> 409, field validation details
+    - login success; wrong password AND unknown email return the SAME 401
+    - missing / garbage / foreign-secret tokens are all rejected
+    - full meeting CRUD, pagination, sorting, status filter
+    - malformed id -> 400, unknown id -> 404, empty PATCH -> 400
+    - owner field in the request body is ignored (ownership from token)
+    - complete action-item lifecycle incl. toggle/edit/delete/404
+    - cross-account isolation: read/update/delete/list/action items all
+      blocked, data unchanged, no leak of titles or emails in responses
+    - a token for a deleted user is rejected immediately
+
+  Two bugs were found by these tests and fixed during Phase 1:
+    - mongoose .id() lookup does not match _id:false subdocuments -> service
+      now scans by the UUID id field
+    - subdocument deleteOne() throws for _id:false subdocuments -> removal now
+      uses splice + markModified
+
+  Live smoke test against real MongoDB (docker compose) + `node src/server.js`:
+    HEALTH : ok
+    REGISTER: user=smoke...@meetly.test token=eyJhbGciOiJIUzI1NiIs...
+    CREATE  : id=6b09d74d... title=Live smoke meeting duration=1800s
+    ITEM    : id=d5fa7aa9-... completed=True
+    LIST    : total=1 first=Live smoke meeting
+    NO-AUTH : HTTP 401 (expected 401)
+  -> the same flows that pass under Jest also pass on a real running server.
+
+
+5) HOW TO RUN IT
+--------------------------------------------------------------------------------
+    cd "Meetly AI/Backend"
+    npm install
+    copy .env.example .env        (set JWT_SECRET!)
+    docker compose up -d          (starts MongoDB)
+    npm run dev                   (http://localhost:5000/api/v1/health)
+    npm test                      (58 tests, no Docker needed)
+
+
+6) REMAINING TASKS (as written at the end of Phase 1)
+--------------------------------------------------------------------------------
+Phase 2 (next):
+  [x] attach Socket.IO to the HTTP server in server.js
+  [x] socket auth middleware (shared JWT verification; rejects handshake
+      without a token)
+  [x] rooms per meeting id + ownership check before joining
+  [x] audio streaming events: join / leave / start / pause / resume / stop /
+      audio:chunk
+  [x] server -> client events: transcription:partial, transcription:final,
+      speaker:detected, meeting:status, processing:started, processing:completed,
+      processing:failed
+  [x] live transcript persistence into meeting.transcript
+  [x] WebSocket authentication + transcript storage tests
+  (everything above was completed - see the Phase 2 report below)
+
+Phase 3: speech-to-text provider integration (swap SessionTranscriber)
+Phase 4: Redis + BullMQ (compose file already ships Redis), idempotent jobs,
+         retry policy, duplicate-job prevention
+Phase 5: AI summary/decisions/action items with output schema validation
+Phase 6: search endpoint (text index already created), export endpoints,
+         object-storage access, security test suite (helmet/CORS/rate-limit
+         verification), query-plan review, load/soak test, monitoring
+
+Non-code follow-ups:
+  - wire the frontend useMeetings() hook to these endpoints (ARCHITECTURE
+    section 10 lists the exact mapping) - deliberately NOT done so each phase
+    is verified on its own
+  - CI job running `npm test` on push
+
+
+================================================================================
+PHASE 2 REPORT - SOCKET.IO + REAL-TIME AUDIO STREAMING
+================================================================================
+
+1) FILES CREATED / CHANGED
+--------------------------------------------------------------------------------
+New (src/socket/) - 5 files
+  src/socket/events.js        event contract: CLIENT_EVENTS, SERVER_EVENTS,
+                              session states, error codes. Single source of
+                              truth for both server and tests.
+  src/socket/socketAuth.js    io.use() handshake middleware - verifies the JWT
+                              from { auth: { token } }, attaches socket.data.user
+  src/socket/audio.js         audio chunk validation: shape, base64, mime
+                              allowlist (rejects e.g. application/x-msdownload),
+                              512KB per-chunk cap
+  src/socket/transcriber.js   SessionTranscriber - the Phase 3 seam. Emits
+                              partial lines + speaker:detected from streamed
+                              audio; flush() returns the final lines
+  src/socket/index.js         createSocketServer(): rooms, state machine,
+                              rate limit, audio intake, persistence, events
+
+Changed
+  src/middlewares/auth.js     + authenticateToken(token) - the verification
+                              core is now SHARED by HTTP `protect` and the
+                              socket handshake (one auth implementation)
+  src/services/meetingService.js
+                              + appendTranscript() - owner-scoped, server-built
+                                lines only; schema validates on save
+                              + setStatus() - flips processing <-> completed
+                              + export
+  src/server.js               createSocketServer(httpServer) after listen;
+                              shutdown now closes Socket.IO before HTTP
+  package.json                + socket.io (runtime), + socket.io-client (dev)
+
+Tests
+  tests/helpers.js            + startServer(): HTTP + Socket.IO on an ephemeral
+                              port (real server, no mocking)
+  tests/socket.test.js        18 tests
+
+Docs
+  ARCHITECTURE.txt            + realtime layer section, updated map & flow
+  README.md                   + socket API tables and client snippet
+
+
+2) ARCHITECTURE DECISIONS (and why)
+--------------------------------------------------------------------------------
+a) Auth is one function, two transports. `authenticateToken()` is used by the
+   HTTP middleware and by `io.use()`; a token that works over REST works over
+   the socket and vice versa, and there is only one place to fix a bug.
+
+b) Two separate checks with two jobs:
+   handshake  -> WHO is this socket (JWT, user must exist and be active)
+   join       -> WHAT may it touch (owner-scoped repository lookup)
+   Checking ownership only at handshake would be wrong: ownership depends on
+   the meetingId, which arrives later with the join event.
+
+c) Ownership misses on the socket return the SAME `not_found` as a missing
+   meeting (only a malformed id gets `bad_request`, mirroring the REST
+   validator). Nothing about another user's meeting is observable.
+
+d) Room per meeting (`meeting:<id>`) with a session state machine:
+     idle -> recording -> paused -> recording -> processing -> completed
+   Illegal transitions are rejected (`invalid_state`) instead of silently
+   corrupting the session - the same four states the frontend already models.
+
+e) Every handler acknowledges: ack({ok:true,data}) | ack({ok:false,error}).
+   The client can never hang waiting for a response, and errors never crash
+   the server (single `handle` wrapper converts thrown AppErrors to acks).
+
+f) Transcript lines are BUILT SERVER-SIDE by the transcriber from streamed
+   audio - a client cannot post arbitrary text into a meeting's transcript.
+   Persistence goes through meetingService.appendTranscript (owner-scoped).
+
+g) The transcriber is a seam, not a feature: Phase 3 replaces
+   src/socket/transcriber.js with a real STT client and no other file changes.
+   Its Phase 2 behaviour is deterministic (1 line per 2 accepted chunks) so
+   tests can assert exact counts.
+
+h) Abuse limits at the edge: 1MB maxHttpBufferSize, 512KB/chunk, 120
+   chunks/10s per socket, 100MB per session, plus the existing HTTP rate
+   limits. Audio stays in memory until Phase 4 (BullMQ) / Phase 6 (object
+   storage) - deliberately not written to disk yet.
+
+i) Socket.IO reuses the HTTP server, so REST + realtime share one port and
+   one origin (CORS config is reused from config/env.js).
+
+
+3) COMPLETED SOCKET API
+--------------------------------------------------------------------------------
+  connect   io(url, { auth: { token } })        handshake, rejected without JWT
+
+  Client -> Server (all ack)
+    meeting:join      { meetingId }   ownership check, join room (idempotent)
+    meeting:leave     -               leave room, reset session
+    recording:start   -               idle|paused -> recording
+    recording:pause   -               recording -> paused
+    recording:resume  -               paused -> recording
+    recording:stop    -               flush + persist + processing pipeline
+    audio:chunk       {seq,mime,data} validate + throttle + transcribe
+
+  Server -> Client
+    meeting:status        {meetingId, status}
+    transcription:partial {meetingId, id, speaker, timestamp, text, isFinal}
+    transcription:final   {meetingId, lines[]}
+    speaker:detected      {meetingId, speaker, confidence}
+    processing:started | processing:completed | processing:failed
+    server:error          {code, message}
+
+  Error codes: unauthorized, bad_request, not_found, invalid_state,
+  rate_limited, invalid_audio_type, audio_too_large, session_too_large,
+  internal_error
+
+  Recording pipeline on stop:
+    transcription:final -> meeting:status(processing) -> processing:started
+      -> appendTranscript() + status=completed
+      -> meeting:status(completed) -> processing:completed
+    (Phase 4 replaces the inline step with a BullMQ job; the events do not
+     change, so the frontend contract is stable.)
+
+
+4) TEST RESULTS
+--------------------------------------------------------------------------------
+  $ npm test
+
+  PASS  tests/socket.test.js    (18 tests)
+  PASS  tests/meetings.test.js    (20 tests)
+  PASS  tests/ownership.test.js     (8 tests)
+  PASS  tests/auth.test.js        (12 tests)
+
+  Test Suites: 4 passed, 4 total
+  Tests:      58 passed, 58 total
+  Time:       ~25s   (in-memory MongoDB, real HTTP + Socket.IO server)
+
+  What the socket suite proves:
+    - handshake rejected without token / with garbage token / with a token
+      signed by another secret / for a deleted user
+    - valid token connects
+    - joining a foreign meeting -> not_found (indistinguishable from missing)
+    - malformed id -> bad_request; owner can join; join twice is idempotent
+    - audio before joining -> invalid_state
+    - full state machine incl. illegal transitions (idle->paused rejected,
+      start after stop rejected)
+    - unsupported audio type, oversized chunk, malformed payload rejected
+    - end-to-end: 4 chunks -> partials + speaker:detected -> stop ->
+      transcription:final (2 lines) -> processing:started -> completed,
+      status sequence idle/recording/processing/completed, 0 failures
+    - REST GET now returns the persisted transcript (status=completed)
+    - a second socket in the same room receives the same status events
+    - disconnect and meeting:leave both empty the room; re-join still works
+
+  One bug found by the suite and fixed during Phase 2:
+    - ALLOWED_TRANSITIONS had processing -> [] so the success path could not
+      reach 'completed' (it would have thrown invalid_state on every stop)
+
+
+5) HOW TO RUN IT
+--------------------------------------------------------------------------------
+    cd "Meetly AI/Backend"
+    docker compose up -d          (MongoDB; Redis also starts for Phase 4)
+    npm run dev                   (REST + Socket.IO on :5000)
+    npm test                      (58 tests, no Docker needed)
+
+  Client example:
+    import { io } from 'socket.io-client';
+    const s = io('http://localhost:5000', { auth: { token } });
+    s.emit('meeting:join', meetingId, (res) => { ... });
+    s.emit('recording:start', (res) => { ... });
+    s.emit('audio:chunk', { seq, mime, data }, (res) => { ... });
+    s.on('transcription:partial', line => appendLine(line));
+    s.emit('recording:stop', (res) => { ... });
+
+
+6) REMAINING TASKS
+--------------------------------------------------------------------------------
+Phase 3 (next): real speech-to-text provider behind SessionTranscriber,
+         live partial/final handling against the provider, provider failure ->
+         processing:failed, transcript storage tests with real-ish audio.
+
+Phase 4: Redis + BullMQ (compose already ships Redis), move the processing
+         step off the request path, retries with backoff, duplicate job
+         prevention (idempotency key per recording session).
+
+Phase 5: AI summary / decisions / action items with output schema validation.
+
+Phase 6: search endpoint, exports, object storage for audio, security suite
+         (helmet/CORS/rate-limit/socket abuse), query plans, soak test,
+         monitoring + structured log shipping.
+
+Non-code follow-ups: wire the frontend recording page to these events, CI.
+
+
+================================================================================
+PHASE 3 REPORT - SPEECH-TO-TEXT INTEGRATION + TRANSCRIPT STORAGE
+================================================================================
+
+1) FILES CREATED / CHANGED
+--------------------------------------------------------------------------------
+New - src/services/transcription/ (5 files)
+  provider.js         TranscriptionError + the provider contract docs
+                      (transcribe(audio, {mime, meetingId}) -> {provider, segments})
+  stubProvider.js     STT_PROVIDER=stub (default): offline, deterministic,
+                      no API key - used by dev, CI and every test
+  openaiProvider.js   STT_PROVIDER=openai: Whisper-compatible multipart POST to
+                      /audio/transcriptions (verbose_json), injectable fetch,
+                      AbortController timeout, typed error taxonomy
+                      (stt_upstream_error / stt_unreachable / stt_bad_response /
+                      stt_timeout / empty_audio / stt_not_configured)
+  segments.js         mapSegmentsToTranscript(): segments -> durable line shape
+                      {id, speaker, timestamp(seconds), text}; drops blank text,
+                      fills speaker/timestamp fallbacks
+  index.js            factory getTranscriber() (env-driven, lazily cached) +
+                      test hooks resetTranscriber()/setTranscriber()
+
+New - 2 files
+  src/utils/audioStore.js   saveFailedAudio(): writes the recording to
+                            storage/audio/<meetingId>-<ts>.webm when
+                            transcription fails, so a retry (Phase 4) can
+                            re-run the same audio instead of losing it
+  tests/transcription.test.js   24 tests
+
+Changed
+  src/socket/index.js       RECORDING_STOP is now the full Phase 3 pipeline:
+                            assembleAudio() -> setStatus('processing') ->
+                            provider.transcribe() -> mapSegmentsToTranscript()
+                            -> TRANSCRIPTION_FINAL -> persist ->
+                            PROCESSING_COMPLETED; on failure: saveFailedAudio()
+                            -> session 'failed' -> PROCESSING_FAILED
+                            (reason + audioSaved) + meeting:status {failed}.
+                            AUDIO_CHUNK now stores decoded bytes per chunk and
+                            the container mime; session budget switched from a
+                            hardcoded 100MB to config.stt.maxAudioBytes (25MB)
+  src/socket/audio.js       + assembleAudio(): concat chunks sorted by seq
+                            (network order is not guaranteed)
+  src/config/env.js         + config.stt block (provider, maxAudioBytes,
+                            openai key/model/language/baseUrl/timeout) and a
+                            BOOT-TIME validation: STT_PROVIDER=openai without
+                            OPENAI_API_KEY fails on startup, unknown provider
+                            fails too
+  .env.example              STT section (STT_PROVIDER, STT_MODEL, STT_LANGUAGE,
+                            STT_BASE_URL, STT_TIMEOUT_MS, MAX_AUDIO_BYTES)
+  .gitignore                + storage/ (never commit user audio)
+  tests/socket.test.js      chunk size aligned with the stub's segmentation
+                            (4 x 4096 bytes = 2 segments, so preview lines and
+                            final transcript count still match)
+
+Docs
+  README.md                 STT env vars + key-never-on-frontend note, test
+                            counts, folder structure, phase table
+  ARCHITECTURE.txt          speech-to-text section, updated map + flows
+  PROGRESS.txt              this report
+
+
+2) ARCHITECTURE DECISIONS (and why)
+--------------------------------------------------------------------------------
+a) PROVIDER INTERFACE, NOT A VENDOR. The socket layer only knows
+   `provider.transcribe(audio, {mime, meetingId}) -> {provider, segments}`.
+   Stub and OpenAI are interchangeable; Phase 5+ can add Deepgram/local
+   whisper by adding one file + one factory branch. Switching engines is a
+   .env change (STT_PROVIDER), never a code change.
+
+b) STUB BY DEFAULT. No test, no CI run and no dev machine needs an API key or
+   network. The stub segments audio by size (8192 bytes = one line) so the
+   pipeline is exercised end to end with deterministic output. The real engine
+   is opt-in and its exact REQUEST is unit-tested with a fake fetch.
+
+c) SEGMENTS ARE THE ONLY INTERMEDIATE SHAPE. Providers return
+   {speaker?, start?, end?, text} in SECONDS; segments.js is the single place
+   that decides the persisted line shape {id, speaker, timestamp, text} -
+   the same shape the frontend TranscriptPanel already consumes. A provider
+   without diarisation falls back to the session's last detected speaker,
+   then 'Speaker 1'.
+
+d) FAILURE IS A FIRST-CLASS OUTCOME, NOT A SILENT EMPTY TRANSCRIPT.
+   On provider failure:
+     - the assembled audio is written to storage/audio/ BEFORE anything is
+       reported (user audio never evaporates; Phase 4 retries from the file)
+     - the MEETING is flipped to status='processing' in MongoDB at the START
+       of transcription (so a crash mid-flight leaves the retry worker a
+       'processing' marker instead of a meeting that looks finished), and it
+       STAYS 'processing' on failure
+     - the room gets processing:failed {reason, audioSaved:true} and
+       meeting:status {failed}; the stop ack returns {ok:false,error}
+     - the socket session becomes terminal ('failed')
+   A recording with NO audio at all (stop pressed instantly) is NOT a
+   failure: the pipeline completes with 0 lines (provider: 'none').
+
+e) TRANSCRIPTION IS SYNCHRONOUS INSIDE THE STOP HANDLER for now - the event
+   contract (processing:started -> processing:completed|failed) was designed
+   in Phase 2 so that Phase 4 can move the same steps into a BullMQ job
+   WITHOUT changing a single event name or payload. That is the whole point
+   of not finalising the pipeline in Phase 2.
+
+f) SECRETS NEVER LEAVE THE SERVER. OPENAI_API_KEY lives in .env only, is read
+   by config/env.js, and travels solely in the provider's Authorization
+   header. Boot fails fast if STT_PROVIDER=openai is chosen without a key -
+   misconfiguration surfaces at startup, not mid-recording.
+
+g) LAYERING HELD. Controllers/services/repositories untouched by STT except
+   meetingService.appendTranscript/setStatus (already owner-scoped); the
+   socket layer orchestrates but never talks to MongoDB directly.
+
+
+3) COMPLETED APIS / EVENTS
+--------------------------------------------------------------------------------
+No new REST endpoints (by design - transcription is socket-driven).
+
+Socket pipeline on `recording:stop` (all events already documented in README):
+  processing:started
+    -> DB: status='processing'
+    -> provider.transcribe(audio)          [stub | openai]
+    -> mapSegmentsToTranscript(segments)
+    -> transcription:final {meetingId, lines[], provider}
+    -> DB: appendTranscript + status='completed'
+    -> meeting:status {completed} + processing:completed
+  on failure:
+    -> storage/audio/<meetingId>-<ts>.<ext>
+    -> meeting:status {failed} + processing:failed {reason, audioSaved}
+    -> ack {ok:false, error:{code, message}}
+
+Configuration (.env):
+  STT_PROVIDER=stub|openai   STT_MODEL=whisper-1   STT_LANGUAGE=<iso>?
+  STT_BASE_URL=<url>?        STT_TIMEOUT_MS=60000  MAX_AUDIO_BYTES=26214400
+  OPENAI_API_KEY=<only for openai, server-side only>
+
+Error codes added: empty_audio, stt_upstream_error, stt_unreachable,
+stt_bad_response, stt_timeout, stt_not_configured (all surface through
+processing:failed.reason / the stop ack).
+
+
+4) TEST RESULTS
+--------------------------------------------------------------------------------
+  $ npm test
+
+  PASS  tests/transcription.test.js   (24 tests)   NEW
+  PASS  tests/socket.test.js          (18 tests)
+  PASS  tests/meetings.test.js        (20 tests)
+  PASS  tests/ownership.test.js        (8 tests)
+  PASS  tests/auth.test.js            (12 tests)
+
+  Test Suites: 5 passed, 5 total
+  Tests:      82 passed, 82 total
+  Time:       ~56s   (in-memory MongoDB, real HTTP + Socket.IO server)
+
+  What the new suite proves:
+    - factory defaults to the stub, caches one instance, swap/reset works
+    - stub: rejects empty audio (typed error), 1 segment per 8192 bytes with
+      increasing timings, fully deterministic for the same input
+    - OpenAI adapter REQUEST (fake fetch): POST /audio/transcriptions,
+      Authorization: Bearer <key>, multipart fields model/response_format/
+      file, extension follows the mime type
+    - OpenAI adapter ERRORS: 429 -> stt_upstream_error+status (message
+      surfaced), network error -> stt_unreachable, bad JSON ->
+      stt_bad_response, hanging upstream -> stt_timeout (20ms abort),
+      missing key -> constructor throws, empty audio -> no network call
+    - normalizeSegments: verbose_json segments / word grouping / plain text /
+      garbage -> []
+    - mapSegmentsToTranscript: durable shape, unique ids, seconds (rounded),
+      drops blank text, speaker + timestamp fallbacks, non-array input
+    - assembleAudio: seq ordering (out-of-order input), empty input
+    - saveFailedAudio: file lands in storage/audio with correct bytes, null
+      when there is nothing to save
+    - END-TO-END FAILURE: provider crashes at transcription time ->
+      stop ack {ok:false}, processing:failed with audioSaved=true,
+      statuses idle->recording->processing->failed, 0 completed events,
+      exactly 1 new file in storage/audio (cleaned up by the test),
+      MongoDB still status='processing' with an empty transcript
+
+  Live smoke (node scripts/smoke-socket.js against `node src/server.js`):
+    4 chunks -> transcription:partial x2 -> recording:stop ->
+    transcription:final x1 (2 lines from the stub provider) ->
+    status: idle -> recording -> processing -> completed ->
+    REST GET returns transcript lines=2, status=completed.  PASSED.
+
+  Two bugs found by the suite and fixed during Phase 3:
+    - audioStore.js used '../logger' (module lives IN src/utils) and
+      resolved storage/ one directory too high (Mern project/storage)
+    - a stop with zero audio chunks failed with empty_audio instead of
+      completing with an empty transcript (the Phase 2 behaviour)
+
+
+5) HOW TO RUN IT
+--------------------------------------------------------------------------------
+    cd "Meetly AI/Backend"
+    docker compose up -d          (MongoDB + Redis)
+    npm run dev                   (REST + Socket.IO on :5000, stub STT)
+    npm test                      (82 tests, no Docker needed)
+
+  Real engine (optional, key stays on the server):
+    .env ->  STT_PROVIDER=openai
+             OPENAI_API_KEY=sk-...
+    restart the server; every recording is now transcribed by Whisper.
+
+  Live check:  node scripts/smoke-socket.js
+
+
+6) REMAINING TASKS
+--------------------------------------------------------------------------------
+Phase 4 (next): Redis + BullMQ (compose already ships Redis) - move the stop
+         pipeline off the socket request path into a worker, retries with
+         backoff, duplicate-job prevention (idempotency key per recording
+         session), re-run from storage/audio/ for failed transcriptions.
+
+Phase 5: AI summary / key points / decisions / action items with output
+         schema validation (fields already modelled on the Meeting schema).
+
+Phase 6: search endpoint (text index already created), export endpoints,
+         object storage for audio (replaces storage/audio/), security suite
+         (helmet/CORS/rate-limit/socket abuse verification), query-plan
+         review, load/soak test, monitoring + structured log shipping.
+
+Non-code follow-ups: wire the frontend recording page to these events, CI.
+
+
+================================================================================
+PHASE 4 REPORT - REDIS + BULLMQ BACKGROUND PROCESSING
+================================================================================
+
+1) FILES CREATED / CHANGED
+--------------------------------------------------------------------------------
+New - src/services/queue/ (5 files)
+  jobTypes.js         JOB_TYPES (transcribe-recording, summarize-meeting) +
+                      jobIdFor(): deterministic, Redis-safe idempotency key
+  inlineDriver.js     QUEUE_DRIVER=inline (default dev/test). In-process,
+                      setImmediate execution, same attempt/backoff semantics as
+                      BullMQ, deterministic ids, whenIdle() for tests
+  bullmqDriver.js     QUEUE_DRIVER=bullmq (default production). Queue + Worker,
+                      Redis probe before boot, exponential backoff,
+                      removeOnComplete/Fail, concurrency, graceful close
+  processors.js       registers the transcribe/summarize handlers and chains
+                      transcription -> summary only when lines exist
+  index.js            factory + enqueue/startQueue/stopQueue/whenQueueIdle/
+                      resetQueue/queueStatus (lazy processor registration)
+
+New - src/services/processing/
+  recordingPipeline.js  audio read -> STT -> mapSegments -> publish final ->
+                        applyTranscription (idempotent) -> completed/failed
+                        events -> delete audio unless KEEP_AUDIO -> summary job
+  attempts.js           isFinalAttempt(): one definition shared by both
+                        pipelines, works for inline and BullMQ attempt counters
+
+New
+  src/services/realtime.js   publish/subscribe bus: local EventEmitter +
+                             optional Redis pub/sub; origin id prevents the
+                             publishing process from double-handling its own
+                             event; start/stop for graceful shutdown
+  src/worker.js              standalone worker entry (`npm run worker`);
+                             refuses to run unless QUEUE_DRIVER=bullmq
+  tests/queue.test.js        5 tests
+
+Changed
+  src/config/env.js          + config.queue (driver, redisUrl, name,
+                             concurrency, attempts, backoffMs, jobTimeoutMs) and
+                             boot validation of QUEUE_DRIVER
+  src/models/Meeting.js      + recordingSessionId, transcriptSessionId,
+                             lastAudioKey, lastAudioMime
+  src/services/meetingService.js
+                             + beginProcessing(): status/processing marker +
+                               audio location BEFORE the job is enqueued
+                             + applyTranscription(): appends once per session
+  src/socket/index.js        recording:stop now saves audio, marks the meeting
+                             processing and enqueues; ack is
+                             {state:'processing', queued, jobId, audioSaved}.
+                             Subscribes to the realtime bus and forwards events
+                             to meeting:<id>
+  src/server.js              startRealtime + startQueue on boot; stopQueue +
+                             stopRealtime during shutdown
+  src/utils/audioStore.js    audio lifecycle: saveAudio/readAudio/deleteAudio
+                             (storage-backed; Phase 6 moved the bytes to the
+                             adapter without changing callers)
+  package.json               + bullmq, ioredis; + `worker` script
+  tests/setup.js             QUEUE_DRIVER=inline, attempts=2, backoff=10ms
+  tests/helpers.js           reset() waits for the queue to go idle;
+                             + waitFor() for async worker events
+  tests/socket.test.js       stop ack is queued; completion asserted
+                             asynchronously
+  tests/transcription.test.js failure now arrives after the final retry
+                             (stop itself succeeds and is queued)
+
+
+2) ARCHITECTURE DECISIONS (and why)
+--------------------------------------------------------------------------------
+a) DRIVER ABSTRACTION, NOT A HARD BULLMQ DEPENDENCY. The API only calls
+   enqueue(). Inline and BullMQ implement the same five-method contract, so the
+   whole pipeline (retries, idempotency, events) is testable with no Redis,
+   while production runs the real queue. Switching is one env var.
+
+b) AUDIO IS DURABLE BEFORE THE JOB EXISTS. The socket writes the recording to
+   storage first, then records lastAudioKey on the meeting, then enqueues. A
+   crash after any step leaves a retryable recording instead of a lost one, and
+   a large Buffer never travels through Redis.
+
+c) IDEMPOTENCY IN TWO LAYERS. Deterministic job ids stop duplicate enqueues;
+   transcriptSessionId / summarySessionId stop duplicate writes if a job still
+   runs twice. Both are needed: the first covers queue-level duplicates, the
+   second covers application-level retries.
+
+d) FAILURE IS ONLY ANNOUNCED ON THE FINAL ATTEMPT. Transient provider errors
+   retry silently; processing:failed appears once, after the configured
+   attempts. Audio is kept on failure so POST /transcription/retry can re-run
+   exactly the same file.
+
+e) REALTIME IS A BUS, NOT A DIRECT CALL. In production the worker may be a
+   different process, so pipelines publish to services/realtime.js instead of
+   holding a Socket.IO reference. Local mode is a plain EventEmitter; bullmq
+   mode adds Redis pub/sub automatically.
+
+f) INLINE IS THE DEV/TEST DEFAULT, BULLMQ THE PRODUCTION DEFAULT. This keeps
+   `npm test` and `npm run dev` dependency-free while making the safe choice
+   (a real queue) the default where it matters. BullMQ boot fails fast if
+   Redis is unreachable rather than accepting jobs it cannot run.
+
+g) SUMMARY IS CHAINED, NOT COUPLED. The recording pipeline returns a summary
+   job descriptor and processors.js enqueues it. A queue failure there marks
+   summaryStatus='failed' and emits summary:failed but never retries (or
+   damages) a transcript that is already saved.
+
+
+3) COMPLETED APIS / EVENTS
+--------------------------------------------------------------------------------
+  POST /api/v1/meetings/:id/transcription/retry   -> 202 {queued, jobId}
+       re-runs the stored audio; 400 when no audio exists, 409 when the
+       recording was already transcribed
+
+  Socket ack change (contract documented in README):
+       recording:stop -> { state:'processing', queued:true, jobId, audioSaved }
+       final transcript  : transcription:final
+       success           : meeting:status(completed) + processing:completed
+       failure           : meeting:status(failed) + processing:failed
+                           { reason, code, audioSaved }
+
+  Configuration (.env):
+       QUEUE_DRIVER=inline|bullmq   REDIS_URL   QUEUE_NAME
+       QUEUE_CONCURRENCY=2          QUEUE_ATTEMPTS=3
+       QUEUE_BACKOFF_MS=2000        QUEUE_JOB_TIMEOUT_MS=120000
+       REALTIME_REDIS / REALTIME_CHANNEL (optional overrides)
+
+
+4) TEST RESULTS (at the end of Phase 4)
+--------------------------------------------------------------------------------
+  PASS tests/queue.test.js   (5 tests) NEW
+  ... existing suites still green.
+
+  What the new suite proves:
+    - add() schedules work asynchronously (handler has not run when it returns)
+    - a duplicate deterministic job id runs exactly once
+    - a failing job is retried up to the attempt count and then completes
+    - the final failure is recorded with its error, process stays alive
+    - job ids are deterministic and contain no ':' (Redis key safety)
+
+
+5) HOW TO RUN IT
+--------------------------------------------------------------------------------
+    npm run dev                                  (inline queue, no Redis)
+    QUEUE_DRIVER=bullmq npm start                (API + in-process worker)
+    QUEUE_DRIVER=bullmq npm run worker           (separate worker process)
+
+  docker compose up -d starts both MongoDB and Redis.
+
+
+6) REMAINING TASKS AT THIS POINT
+--------------------------------------------------------------------------------
+Phase 5: AI summaries; Phase 6: search/exports/storage/security/monitoring.
+
+
+================================================================================
+PHASE 5 REPORT - AI SUMMARIES, DECISIONS, ACTION ITEMS
+================================================================================
+
+1) FILES CREATED / CHANGED
+--------------------------------------------------------------------------------
+New - src/services/ai/ (5 files)
+  provider.js         AIError + the provider contract docs
+  stubProvider.js     AI_PROVIDER=stub (default): offline extractive summary;
+                      picks key lines, detects decision language, turns
+                      commitment language into action items - deterministic
+  openaiProvider.js   AI_PROVIDER=openai: JSON-mode /chat/completions with
+                      injectable fetch, AbortController timeout, transcript
+                      truncation, typed error taxonomy
+                      (ai_upstream_error / ai_unreachable / ai_bad_response /
+                      ai_timeout / ai_not_configured / empty_transcript)
+  schema.js           normalizeSummary(): the ONLY gate between untrusted model
+                      output and MongoDB. Dedupes/caps lists, accepts string or
+                      object action items, validates due dates, rejects an
+                      entirely empty result
+  index.js            getSummarizer() factory (env-driven, cached) + test hooks
+
+New
+  src/services/processing/summaryPipeline.js
+                      load meeting -> pending -> publish summary:started ->
+                      provider -> normalize -> applySummary (idempotent) ->
+                      publish summary:completed | summary:failed
+  tests/summary.test.js  13 tests
+
+Changed
+  src/models/Meeting.js      + summaryStatus, summaryProvider,
+                             summaryGeneratedAt, summarySessionId; action items
+                             + source ('manual' | 'ai')
+  src/services/meetingService.js
+                             + setSummaryStatus(), applySummary(): replaces the
+                               summary fields and only the AI action items;
+                               manual items survive regeneration
+  src/routes/meeting.routes.js / controller / validators
+                             + POST /meetings/:id/summary (202, {force})
+  src/services/queue/processors.js
+                             + summarize job handler + chaining from transcribe
+  src/socket/events.js       + summary:started / summary:completed /
+                             summary:failed
+  src/config/env.js          + config.ai (provider, model, baseUrl, timeout,
+                             maxTranscriptChars) and boot validation
+  src/server.js / worker.js  no change needed - processors register lazily
+  tests/socket.test.js       unaffected; tests/summary.test.js is new
+
+
+2) ARCHITECTURE DECISIONS (and why)
+--------------------------------------------------------------------------------
+a) SAME PROVIDER PATTERN AS STT. One contract, stub by default, OpenAI
+   opt-in, factory cached. A future model/vendor is one file + one branch.
+
+b) MODEL OUTPUT IS UNTRUSTED INPUT. schema.normalizeSummary() is a hard gate:
+   malformed/empty results fail the job and retry instead of writing a
+   half-empty meeting. This is also where length caps and dedupe live, so a
+   prompt-injected or verbose model cannot blow up the document.
+
+c) AI AND MANUAL ACTION ITEMS COEXIST. Every item carries source. Regeneration
+   replaces source:'ai' items only, so a user's own follow-ups are never
+   silently deleted - the most likely data-loss bug in a "regenerate" feature.
+
+d) A SUMMARY FAILURE NEVER DAMAGES THE TRANSCRIPT. The meeting stays
+   'completed'; only summaryStatus becomes 'failed'. The user can still read
+   the transcript and retry the summary.
+
+e) FORCE IS EXPLICIT. A second POST without force answers 409 (the UI must
+   confirm), and force uses a distinct job id so the queue does not treat it as
+   a duplicate. The session guard is bypassed only when force is true.
+
+f) THE SUMMARY IS QUEUED, NOT SYNCHRONOUS. The REST call returns 202 with a
+   job id; the result arrives through summary:completed and GET /meetings/:id.
+   A slow model never holds an HTTP request open.
+
+g) SAME KEY, TWO ENGINES. OPENAI_API_KEY powers STT and AI; both stay
+   server-side. Boot fails if a provider that needs the key is selected
+   without it.
+
+
+3) COMPLETED APIS / EVENTS
+--------------------------------------------------------------------------------
+  POST /api/v1/meetings/:id/summary   { force?: boolean } -> 202 {queued, jobId}
+       400 when the meeting has no transcript
+       409 when a summary already exists and force is not true
+
+  Server -> Client
+       summary:started   { meetingId, sessionId }
+       summary:completed { meetingId, summary, keyPoints, decisions,
+                           actionItems (AI only), provider, duplicate }
+       summary:failed    { meetingId, reason, code }
+
+  Configuration (.env):
+       AI_PROVIDER=stub|openai   AI_MODEL=gpt-4o-mini
+       AI_BASE_URL=<url>?        AI_TIMEOUT_MS=60000
+       AI_MAX_TRANSCRIPT_CHARS=24000
+       OPENAI_API_KEY=<needed for AI_PROVIDER=openai, server-side only>
+
+
+4) TEST RESULTS (at the end of Phase 5)
+--------------------------------------------------------------------------------
+  PASS tests/summary.test.js  (13 tests) NEW
+
+  What the new suite proves:
+    - factory defaults to the stub and caches one instance
+    - the stub really extracts decisions and action items from a transcript
+    - empty transcript -> typed empty_transcript error
+    - normalizeSummary: trims, dedupes, drops blanks, accepts string action
+      items, parses due dates, synthesises a summary from key points, rejects
+      an entirely empty result
+    - OpenAI adapter REQUEST (fake fetch): URL, Bearer header, JSON mode,
+      model, transcript in the user message
+    - OpenAI adapter ERRORS: upstream 500 + status, network -> ai_unreachable,
+      non-JSON -> ai_bad_response, hanging upstream -> ai_timeout, missing key
+      -> constructor throws
+    - end to end: POST /summary -> 202 -> persisted summary/keyPoints/
+      decisions/AI action items + summary:completed event
+    - manual action item survives; non-forced regeneration -> 409; forced
+      regeneration replaces only AI items
+    - no transcript -> 400
+    - provider failure -> summaryStatus='failed', transcript and meeting
+      status untouched
+
+
+5) HOW TO RUN IT
+--------------------------------------------------------------------------------
+    npm run dev                       (stub summariser, no key)
+    .env -> AI_PROVIDER=openai + OPENAI_API_KEY=sk-...   (real summaries)
+
+  Flow: record -> processing:completed -> summary:started -> summary:completed
+  (or POST /meetings/:id/summary to generate/regenerate on demand).
+
+
+6) REMAINING TASKS AT THIS POINT
+--------------------------------------------------------------------------------
+Phase 6: search, exports, object storage, security suite, monitoring.
+
+
+================================================================================
+PHASE 6 REPORT - SEARCH, EXPORTS, STORAGE, SECURITY, MONITORING
+================================================================================
+
+1) FILES CREATED / CHANGED
+--------------------------------------------------------------------------------
+New - src/services/storage/ (3 files)
+  localDriver.js      STORAGE_DRIVER=local (default): storage/ on disk; keys
+                      are relative POSIX paths; absolute paths and '..'
+                      rejected
+  s3Driver.js         STORAGE_DRIVER=s3: any S3-compatible endpoint (AWS,
+                      MinIO, R2); AWS SDK v3 loaded lazily; env or provider-
+                      chain credentials; save/read/remove/exists
+  index.js            getStorage() factory (env-driven, cached) + test hooks
+
+New - middleware / utils
+  src/middlewares/requestId.js     x-request-id: safe incoming id echoed,
+                                   otherwise a UUID; header on every response
+  src/middlewares/requestLogger.js one structured line per request + counters
+  src/utils/metrics.js             dependency-free counters + uptime snapshot
+
+New - scripts
+  scripts/load-test.js    register -> create -> hammer list/get/search,
+                          p50/p95/p99 + errors, no extra dependency
+  scripts/query-plans.js  winning plan for list and text search
+                          (docsExamined vs nReturned, IXSCAN/TEXT_MATCH)
+
+New - tests
+  tests/search-export.test.js  10 tests
+  tests/security.test.js        8 tests
+  tests/rate-limit.test.js      1 test
+
+Changed
+  src/repositories/meetingRepository.js
+                      + search(): owner + $text with textScore, pagination,
+                        and a regex fallback when the text index is not ready
+                        (error 27) so search never 500s on a cold database
+  src/services/meetingService.js
+                      + searchMeetings() (validated paging + meta.mode)
+                      + exportMeeting(): md | txt | json, safe filename,
+                        Content-Type, no filesystem paths
+  src/routes/meeting.routes.js
+                      + GET /search (declared BEFORE /:id), GET /:id/export,
+                        POST /:id/summary, POST /:id/transcription/retry
+  src/controllers/meetingController.js
+                      + search/export/summary/retry handlers (owner always
+                        from req.user; exports stream the file body)
+  src/validators/meeting.validators.js
+                      + searchRules, exportRules, summaryRules,
+                        retryTranscriptionRules
+  src/routes/index.js + /health dependencies (mongo/queue/storage/stt/ai) and
+                      authenticated /metrics
+  src/app.js          + requestId first, + requestLogger
+  src/middlewares/cors.js
+                      a rejected origin now throws ForbiddenError -> 403 JSON
+                      envelope (previously a plain Error -> opaque 500)
+  src/utils/audioStore.js
+                      switched from direct fs to the storage adapter; keeps
+                      saveAudio/readAudio/deleteAudio + saveFailedAudio
+  src/server.js       shutdown order: close sockets -> stop queue -> stop
+                      realtime -> disconnect Mongo
+  scripts/smoke-socket.js
+                      asserts the queued stop ack and summary:completed
+  package.json        + @aws-sdk/client-s3; + smoke/load/query-plans scripts
+  .env.example        queue / AI / storage / realtime sections
+
+
+2) ARCHITECTURE DECISIONS (and why)
+--------------------------------------------------------------------------------
+a) STORAGE IS AN ADAPTER, NOT A PATH. Everything above it deals in opaque keys;
+   local and S3 are interchangeable. The AWS SDK is required lazily so dev/test
+   never load it, and both drivers reject traversal keys.
+
+b) SEARCH DEGRADES, NEVER FAILS. The text index is the fast path; if it is
+   still building (fresh database, CI) the repository falls back to an escaped
+   case-insensitive regex. meta.mode tells the caller which ran. The owner
+   filter is always present, so the index only narrows the caller's own data.
+
+c) EXPORTS ARE BUILT FROM THE OWNER-SCOPED DOCUMENT. No file paths, no shared
+   temp files, no second query. Markdown and text share one renderer; JSON is
+   the toJSON shape the frontend already understands.
+
+d) CORRELATION IDS ARE SAFE BY DEFAULT. An incoming x-request-id is only
+   echoed if it matches a short safe pattern; otherwise it is replaced. This
+   keeps logs traceable without letting a client inject text into log lines.
+
+e) METRICS WITHOUT A NEW DEPENDENCY. Counters answer "is it healthy / are jobs
+   finishing?"; /metrics is authenticated and returns no user data. Swapping in
+   prom-client later touches one file.
+
+f) HEALTH REPORTS DEPENDENCIES WITHOUT SIDE EFFECTS. /health reads connection
+   state and configured drivers only - it never starts a worker or touches
+   Redis, so probes cannot create load.
+
+g) SECURITY IS TESTED, NOT ASSUMED. The suite now asserts helmet headers, the
+   CORS allowlist and its 403 envelope, request-id handling, the body-size cap,
+   NoSQL operator injection rejection, /metrics auth and the 429 envelope.
+
+h) THE STOP CONTRACT CHANGED ON PURPOSE. Phase 4 made stop asynchronous, so the
+   ack means "accepted and queued". Existing socket tests were updated to
+   assert the queued ack and to wait for the final events - the client contract
+   is documented in README and ARCHITECTURE section 7E.
+
+
+3) COMPLETED APIS
+--------------------------------------------------------------------------------
+  GET  /api/v1/meetings/search?q=&page=&limit=   owner-scoped text search
+  GET  /api/v1/meetings/:id/export?format=md|txt|json
+  GET  /api/v1/health                            + dependencies
+  GET  /api/v1/metrics                           authenticated counters
+
+  Every response: x-request-id header; request line in the log with the same
+  id, method, path, status, duration and userId.
+
+  Configuration (.env):
+       STORAGE_DRIVER=local|s3   STORAGE_LOCAL_DIR=storage   KEEP_AUDIO=false
+       S3_BUCKET / S3_REGION / S3_ENDPOINT / S3_ACCESS_KEY_ID /
+       S3_SECRET_ACCESS_KEY / S3_FORCE_PATH_STYLE
+
+
+4) TEST RESULTS
+--------------------------------------------------------------------------------
+  $ npm test
+
+  PASS tests/auth.test.js             (12 tests)
+  PASS tests/meetings.test.js         (20 tests)
+  PASS tests/ownership.test.js         (8 tests)
+  PASS tests/socket.test.js           (18 tests)
+  PASS tests/transcription.test.js    (24 tests)
+  PASS tests/queue.test.js             (5 tests)
+  PASS tests/summary.test.js          (13 tests)
+  PASS tests/search-export.test.js    (10 tests)
+  PASS tests/security.test.js          (8 tests)
+  PASS tests/rate-limit.test.js        (1 test)
+
+  Test Suites: 10 passed, 10 total
+  Tests:      119 passed, 119 total
+  Time:       ~25s   (in-memory MongoDB, no Docker/Redis/network/API key)
+
+  What the new suites prove:
+    - search: owner-scoped matches only (another account's "roadmap" never
+      appears), empty result, missing q -> 400, pagination meta, mode text|regex
+    - exports: markdown sections + download headers, txt without markdown
+      decoration, JSON round-trip, unsupported format -> 400, foreign/unknown
+      meeting -> 404
+    - storage: local round-trip (save/read/exists/remove), traversal key
+      rejected, audioStore key shape + delete
+    - security: helmet headers, x-powered-by removed, dependency report,
+      request-id echo/replacement, allowed origin echoed, foreign origin ->
+      403 envelope, >1MB body -> 413, NoSQL operator injection -> 400,
+      /metrics 401 without a token and 200 with one
+    - rate limiting: the third login attempt in an isolated low-limit file
+      returns 429 with the standard envelope
+
+  Issues found while building Phase 4-6 and fixed:
+    - a rejected CORS origin answered 500 (plain Error). Now a typed
+      ForbiddenError -> 403 with the standard envelope.
+    - full-suite runs occasionally saw a summary from the previous test land
+      in the next one. tests/helpers.js reset() now waits for the inline queue
+      to go idle before wiping collections.
+    - search on a freshly created database raised "text index required"
+      (error 27). The repository now falls back to an escaped regex.
+    - the inline driver and BullMQ count attempts differently in edge cases;
+      both pipelines now share services/processing/attempts.js so
+      processing:failed appears exactly once, on the final attempt.
+
+  Live smoke (node scripts/smoke-socket.js, updated):
+    register -> create -> socket join -> 4 chunks -> partials ->
+    stop ack {queued:true} -> transcription:final (2 lines) ->
+    processing:completed -> summary:completed -> REST GET shows
+    transcript lines=2, summaryStatus=completed, status=completed.
+
+
+5) HOW TO RUN IT
+--------------------------------------------------------------------------------
+    cd "Meetly AI/Backend"
+    npm install
+    copy .env.example .env          (set JWT_SECRET!)
+    docker compose up -d            (MongoDB + Redis)
+    npm run dev                     (inline queue, stub STT/AI, local storage)
+    npm test                        (119 tests, no Docker needed)
+
+  Production-style queue:
+    QUEUE_DRIVER=bullmq npm start
+    QUEUE_DRIVER=bullmq npm run worker      (optional separate process)
+
+  Real engines / storage:
+    STT_PROVIDER=openai  AI_PROVIDER=openai  OPENAI_API_KEY=sk-...
+    STORAGE_DRIVER=s3    S3_BUCKET=...       (+ credentials / endpoint)
+
+  Verification tools:
+    npm run smoke          (end-to-end against a running server)
+    npm run load           (p50/p95/p99 on the read paths)
+    npm run query-plans    (Mongo winning plans)
+
+
+6) REMAINING TASKS (non-code)
+--------------------------------------------------------------------------------
+  - Wire the frontend useMeetings()/recording page to this API (shapes already
+    match Frontend/src/types/index.ts; mapping in ARCHITECTURE section 13).
+  - CI job running `npm test` on push.
+  - Forward the JSON logs to an aggregator in deployment (logger is one file).
+  - Optionally export metrics in Prometheus format (utils/metrics.js + route).
+
+
+================================================================================
+END OF REPORT (Phases 1 - 6)
+All phases complete: 10 suites / 119 tests passing.
+================================================================================

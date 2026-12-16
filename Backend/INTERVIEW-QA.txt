@@ -1,0 +1,623 @@
+================================================================================
+MEETLY AI - BACKEND INTERVIEW QUESTIONS & ANSWERS
+================================================================================
+Project : Meetly AI (AI Meeting Summarizer) - Backend
+Stack   : Node.js + Express + MongoDB (Mongoose) + Socket.IO + Redis/BullMQ
+          + provider layers for speech-to-text, AI summaries and storage
+Tests   : 10 suites / 119 tests
+Purpose : Study guide - likely interview questions with answers grounded in the
+          actual implementation. File names and numbers match the code.
+================================================================================
+
+
+================================================================================
+0. THE 60-SECOND PITCH (MEMORIZE THIS)
+================================================================================
+
+"Meetly AI is a MERN meeting assistant. Users register, create meetings, and
+record in the browser; audio streams over Socket.IO. On stop, the recording is
+persisted and a BullMQ job transcribes it. A second job asks an LLM for a
+summary, decisions and action items. Results are validated, stored in MongoDB,
+pushed to the client over sockets, and exposed through REST for search,
+exports and retries. The backend is layered - routes -> controllers ->
+services -> repositories - every query is owner-scoped, and dev/test runs with
+zero infrastructure thanks to stub providers and an inline queue. It has 119
+tests."
+
+NUMBERS TO REMEMBER
+--------------------------------------------------------------------------------
+  Tests                 10 suites / 119 tests
+  bcrypt cost           12
+  JWT expiry            7 days
+  Rate limits           300 / 15 min global, 50 / 15 min on /auth
+  Audio limits          512 KB per chunk, 120 chunks / 10 s, 25 MB per session
+  Queue                 3 attempts, 2 s exponential backoff, concurrency 2
+  AI transcript cap     24,000 characters
+  Password hashing      bcrypt, cost 12, select:false
+  Storage               local disk by default, S3-compatible opt-in
+
+
+================================================================================
+1. ARCHITECTURE
+================================================================================
+
+Q: Walk me through your architecture.
+A: Four layers: routes map URLs and validation; controllers are thin HTTP
+   adapters; services hold business rules; repositories are the only code that
+   builds MongoDB queries. Models define schemas and indexes. Cross-cutting
+   middleware handles auth, validation, errors, CORS, rate limiting, request
+   IDs and logging.
+
+Q: Why this layering?
+A: So the same business rules are reusable across transports. REST, Socket.IO
+   and background workers all call the same services - they can never disagree
+   about ownership or validation. It also makes each layer testable and
+   replaceable.
+
+Q: Trace one request end to end.
+A: PATCH /meetings/:id/action-items/:itemId
+   -> helmet / CORS
+   -> body parser
+   -> rate limiter
+   -> protect: verify JWT and load the user
+   -> validation chains
+   -> controller passes req.user.id + params to the service
+   -> repository queries { _id, owner }
+   -> service edits the nested item and saves
+   -> controller returns the standard envelope.
+
+Q: What is the most important design rule?
+A: The owner always comes from the authenticated session (req.user.id), never
+   from the body, query or params. The repository embeds it in every filter,
+   so forgetting ownership is structurally hard.
+
+Q: Where does a background job fit in this architecture?
+A: The worker calls the same services (meetingService.applyTranscription /
+   applySummary) as the REST layer. It never talks to MongoDB directly, so the
+   ownership and validation rules are identical everywhere.
+
+
+================================================================================
+2. AUTHENTICATION & SECURITY
+================================================================================
+
+Q: How does authentication work?
+A: Registration hashes the password with bcrypt (cost 12) and signs a JWT
+   containing the user id. Clients send "Authorization: Bearer <token>".
+   protect verifies the signature, then re-fetches the user from MongoDB on
+   every request - so a deleted or deactivated account loses access
+   immediately, not at token expiry.
+
+Q: Why re-fetch the user if JWT is stateless?
+A: A stateless token cannot know the account was disabled. The extra indexed
+   _id lookup is cheap, and correctness wins.
+
+Q: How do you prevent user enumeration?
+A: Unknown email and wrong password return the identical 401 message, and an
+   unknown email still runs a bcrypt compare against a dummy hash, so response
+   timing does not reveal which accounts exist.
+
+Q: Why is the password select:false?
+A: It is excluded from every query by default. Only the login path explicitly
+   asks for it with .select('+password'), so a normal user document can never
+   leak the hash.
+
+Q: How does socket authentication work?
+A: The handshake uses the exact same authenticateToken() function as REST,
+   reading the token from { auth: { token } }. One implementation, two
+   transports - a token that works over HTTP works over the socket and vice
+   versa.
+
+Q: Why 404 instead of 403 for someone else's meeting?
+A: 403 confirms the resource exists. Returning the same 404 as "does not
+   exist" means meeting IDs cannot be enumerated across accounts.
+
+Q: What hardening did you add?
+A: Helmet headers, a CORS allowlist that fails closed (rejections return a
+   typed 403 envelope), global + auth rate limits, a 1 MB body cap, strict
+   validation that rejects NoSQL operator objects like { $gt: '' }, request
+   correlation IDs, secret redaction in logs, and boot-time env validation.
+
+Q: What are the auth limitations?
+A: No refresh tokens or rotation - logout is client-side only; a stolen token
+   is valid until expiry. The fix is short-lived access tokens plus rotating
+   refresh tokens, or a token denylist in Redis. Rate limiting also uses the
+   default in-memory store, so limits are per process, not shared across
+   instances - a Redis store would fix that.
+
+Q: How do you keep secrets out of the codebase?
+A: Everything comes from .env through config/env.js. .env is git-ignored.
+   Production refuses to boot without JWT_SECRET and MONGO_URI, and also
+   refuses to boot if a provider that needs OPENAI_API_KEY is selected without
+   it. Keys are server-side only and never appear in a response.
+
+
+================================================================================
+3. DATABASE DESIGN
+================================================================================
+
+Q: Why MongoDB?
+A: A meeting is a natural aggregate: transcript, participants and action items
+   are always read and written together, and the document shape mirrors the
+   frontend TypeScript types exactly. A document store keeps "load a meeting
+   -> render it" a single query.
+
+Q: Why embed the transcript and action items instead of separate collections?
+A: They are small, bounded and never queried independently. Embedding avoids
+   joins and keeps writes atomic per meeting. I would split the transcript out
+   if it grew very large or needed cross-meeting analytics.
+
+Q: Which indexes did you create and why?
+A: { owner, date } for "my meetings, newest first"; { owner, status } for
+   dashboard counts; a text index on title/summary/notes for search; a unique
+   index on users.email for registration races. I verify them with
+   "npm run query-plans", comparing docsExamined to nReturned and checking for
+   IXSCAN / TEXT_MATCH instead of COLLSCAN.
+
+Q: How do you handle malformed ObjectIds?
+A: The repository checks mongoose.isValidObjectId and returns null; the service
+   converts that to 404. Without it, a CastError would become a 500.
+
+Q: What about concurrent writes?
+A: Nested updates go through save() on the loaded document, so one meeting
+   document is written atomically. Under concurrent writers the
+   read-modify-write could still lose an update; at higher contention I would
+   use atomic operators ($push, $set) or optimistic concurrency with the
+   version key.
+
+Q: How do you keep the frontend and database shapes aligned?
+A: Subdocuments use _id:false plus a UUID id, and toJSON maps _id -> id and
+   strips __v. Clients only ever see id, seconds for durations/timestamps, and
+   ISO dates.
+
+Q: What are the Phase 4/5 fields on the meeting?
+A: recordingSessionId, transcriptSessionId, lastAudioKey, lastAudioMime for
+   processing and retry; summaryStatus, summaryProvider, summaryGeneratedAt,
+   summarySessionId for AI state. Action items also carry
+   source: 'manual' | 'ai'.
+
+
+================================================================================
+4. REST API DESIGN
+================================================================================
+
+Q: Why 202 for summary and retry?
+A: They enqueue work; the result is not ready when the response is sent. 202
+   Accepted plus a jobId is the honest status. The client learns the outcome
+   through socket events or a later GET.
+
+Q: Why 409 for a second summary request?
+A: A summary already exists and regenerating costs money and changes data, so
+   the client must explicitly send { "force": true }. That turns an accidental
+   double-click into a confirmation.
+
+Q: How are errors structured?
+A: One envelope: { success: false, error: { message, code, details? } }. A
+   centralized handler maps Mongoose validation to 400, CastError to 404,
+   duplicate key to 409, oversized bodies to 413, and everything else to an
+   opaque 500 with the stack only in the log.
+
+Q: How do you validate input?
+A: Declarative express-validator chains per route. Unknown fields are dropped
+   by a whitelist rather than rejected, so adding a client field early never
+   causes a 500. owner is absent from every chain on purpose.
+
+Q: What is idempotency in your API?
+A: Repeating a request must not duplicate an effect. Job IDs are deterministic
+   per meeting + session, and the meeting stores transcriptSessionId /
+   summarySessionId, so a retried job is a no-op instead of appending the
+   transcript twice.
+
+Q: How does search fit the API?
+A: GET /meetings/search?q=&page=&limit= is owner-scoped and returns the same
+   envelope with pagination meta. It is declared BEFORE /:id so "search" is not
+   parsed as a meeting id.
+
+Q: How do exports work?
+A: GET /meetings/:id/export?format=md|txt|json loads the owner-scoped meeting
+   and renders it in memory. Markdown and text share one renderer; JSON is the
+   same shape the frontend uses. The response sets Content-Type and
+   Content-Disposition with a sanitized filename. No filesystem paths are
+   exposed.
+
+
+================================================================================
+5. REALTIME (SOCKET.IO)
+================================================================================
+
+Q: Why Socket.IO instead of raw WebSockets?
+A: Rooms, automatic reconnection, acknowledgements, transport fallback and a
+   mature client. Rooms give per-meeting fan-out for free, and acks mean a
+   client never hangs waiting for a response.
+
+Q: Explain the recording state machine.
+A: idle -> recording -> paused -> recording -> processing -> completed, with
+   failed as a terminal error state. Every handler checks the current state;
+   illegal transitions return invalid_state instead of corrupting the session.
+   It mirrors the four states the frontend already models.
+
+Q: How do you protect the audio path?
+A: Shape and base64 checks, a mime allowlist, a 512 KB per-chunk cap, a sliding
+   window of 120 chunks per 10 seconds, and a 25 MB per-session budget matching
+   the STT provider's upload limit. Chunks are reassembled in seq order because
+   network order is not guaranteed.
+
+Q: What changed when you added the queue?
+A: recording:stop no longer transcribes inline. It saves the audio, marks the
+   meeting processing and enqueues a job, then acks
+   { state:'processing', queued:true, jobId, audioSaved }. The final transcript
+   arrives via transcription:final, completion via processing:completed,
+   failure via processing:failed after the final retry.
+
+Q: How does a separate worker notify connected sockets?
+A: Through services/realtime.js: a local EventEmitter plus optional Redis
+   pub/sub. The worker publishes (meetingId, event, payload); the API
+   subscribes once and forwards to meeting:<id>. An origin ID stops the
+   publishing process from handling its own message twice.
+
+Q: What happens if the client disconnects mid-recording?
+A: Socket.IO removes it from all rooms and the in-memory session is lost. The
+   meeting is left in processing only if a stop was accepted; otherwise it is
+   untouched. A production improvement is persisting the session ID and last
+   sequence so a reconnect can resume instead of re-record.
+
+Q: How is ownership enforced on the socket?
+A: Two checks with two jobs. The handshake proves WHO the socket is (JWT +
+   user must exist and be active). meeting:join proves WHAT it may touch
+   (owner-scoped repository lookup). A foreign meeting answers not_found,
+   exactly like a missing one.
+
+
+================================================================================
+6. BACKGROUND JOBS (REDIS + BULLMQ)
+================================================================================
+
+Q: Why move transcription and AI to a queue?
+A: They are slow, external and failure-prone. Doing them in the request path
+   holds a socket open for seconds or minutes and gives no retry. A queue keeps
+   the API responsive, retries transient failures, and lets processing scale
+   independently from HTTP traffic.
+
+Q: Why build an inline driver instead of always using BullMQ?
+A: Tests and "npm run dev" need no Redis. The inline driver implements the same
+   contract - async execution, attempts, exponential backoff, deterministic IDs
+   - so the pipeline is tested without infrastructure. Production defaults to
+   BullMQ, and switching is one env var.
+
+Q: How do you prevent duplicate processing?
+A: Two layers. Deterministic job IDs
+   (<type>-<meetingId>-<sessionId>) stop duplicate enqueues at the queue level.
+   transcriptSessionId and summarySessionId stop duplicate writes at the
+   application level. You need both because queues are at-least-once.
+
+Q: Does BullMQ give exactly-once delivery?
+A: No - at-least-once. The handlers are idempotent, so the EFFECT happens once
+   even if the job runs twice. That is the correct way to think about it.
+
+Q: Why save audio before enqueueing?
+A: A crash after any step still leaves a retryable recording, and a large
+   buffer never travels through Redis. On success the file is deleted unless
+   KEEP_AUDIO=true; on failure it is kept so POST /transcription/retry can
+   re-run it.
+
+Q: When is processing:failed emitted?
+A: Only on the final attempt. Transient provider errors retry silently, so the
+   UI does not flash a failure for a hiccup that recovers.
+
+Q: What happens if Redis is down?
+A: With QUEUE_DRIVER=bullmq the API probes Redis and refuses to boot with a
+   clear message, rather than accepting recordings it can never process. With
+   inline there is no Redis dependency, but jobs are process-local.
+
+Q: How would you scale it?
+A: Increase QUEUE_CONCURRENCY, run more worker processes ("npm run worker"),
+   use managed Redis, and size the Mongo connection pool. Because the handlers
+   are idempotent, horizontal workers are safe.
+
+Q: What does the standalone worker do?
+A: src/worker.js starts the same processors in a separate process: connect
+   Mongo -> start realtime -> start queue. It refuses to run with an inline
+   queue because inline jobs live inside the API process. Shutdown stops the
+   queue, then the bus, then MongoDB.
+
+Q: How is the summary chained after transcription?
+A: The recording pipeline returns a summary job descriptor; processors.js
+   enqueues it only when the transcript has lines. If that enqueue fails, the
+   transcript stays saved and the meeting is marked summaryStatus='failed' with
+   summary:failed - a transcription is never retried just because the summary
+   queue was unavailable.
+
+
+================================================================================
+7. AI SUMMARIES
+================================================================================
+
+Q: How do you integrate the LLM safely?
+A: The key is server-side only. The prompt says to use only the supplied
+   transcript, asks for a strict JSON object, uses JSON mode and low
+   temperature, truncates the transcript to 24k characters, and has an abort
+   timeout. The model output is never trusted directly.
+
+Q: How do you validate model output?
+A: services/ai/schema.js is the only gate before MongoDB: summary must be a
+   non-empty string, lists are trimmed, deduped and capped, action items accept
+   strings or objects, invalid due dates become null, and a completely empty
+   result throws ai_bad_response so the job retries instead of saving a
+   half-empty meeting.
+
+Q: How do you avoid destroying user data on regeneration?
+A: Every action item has source: 'manual' | 'ai'. Regeneration replaces only
+   source:'ai' items; user-created items survive. This is the most likely
+   data-loss bug in a "regenerate" feature.
+
+Q: What about prompt injection?
+A: The transcript is untrusted input. The model is told to use only that text,
+   the response is constrained to JSON and validated against a schema, and the
+   output is treated as data - never executed as instructions or tool calls.
+   That limits the blast radius; it does not make the model immune to
+   manipulation.
+
+Q: How do you control cost and latency?
+A: Only meetings with a transcript get a summary, the transcript is capped, the
+   model is configurable (AI_MODEL), and generation is asynchronous. Further
+   options: chunked map-reduce summaries, caching by transcript hash, and
+   cheaper models for short meetings.
+
+Q: What if the summary fails?
+A: The meeting stays completed and the transcript remains readable; only
+   summaryStatus becomes failed, and the user can retry. A summary failure must
+   never damage the transcript.
+
+Q: How does the provider abstraction help?
+A: AI_PROVIDER=stub is an offline extractive summariser used by dev/CI; the
+   OpenAI adapter is a JSON-mode chat completion. Both implement the same
+   summarize() contract and are cached by a factory, so switching engines is a
+   .env change, not a code change.
+
+
+================================================================================
+8. SEARCH, EXPORTS AND STORAGE
+================================================================================
+
+Q: How does search work?
+A: An owner-filtered MongoDB text query on title/summary/notes, sorted by text
+   score. If the index is still building on a fresh database (error 27), the
+   repository falls back to an escaped case-insensitive regex so search never
+   returns a 500. meta.mode reports which path ran.
+
+Q: What are its limitations?
+A: It is basic full-text search: stemming depends on the language, there is no
+   fuzzy matching or typo tolerance, and deep offset pages get slower. At scale
+   I would use Atlas Search, Elasticsearch/OpenSearch, or cursor pagination.
+
+Q: Why a storage adapter?
+A: Local disk and S3 are interchangeable behind opaque keys. The AWS SDK is
+   loaded lazily, so dev/test never load it. Both drivers reject absolute paths
+   and ".." traversal, and keys are server-generated.
+
+Q: Why not store audio forever?
+A: Cost and privacy. Successful recordings are deleted unless KEEP_AUDIO=true;
+   failures are kept only long enough to retry.
+
+Q: How would you export a meeting?
+A: Build it from the already-loaded, owner-scoped document; no temp files and
+   no second query. Markdown includes summary, key points, decisions, action
+   items, notes and a timestamped transcript; text strips the decoration; JSON
+   is the API shape.
+
+
+================================================================================
+9. TESTING
+================================================================================
+
+Q: Describe your testing strategy.
+A: Jest + Supertest against the real Express app and a real MongoDB
+   (mongodb-memory-server), plus socket.io-client against a real HTTP +
+   Socket.IO server on an ephemeral port. Very little is mocked: external HTTP
+   is injected as a fake fetch, and the queue runs inline. 10 suites, 119 tests,
+   no Docker/Redis/network/API key.
+
+Q: How do you test asynchronous jobs and socket events?
+A: A waitFor() helper polls until a predicate is true, and the queue exposes
+   whenIdle(). beforeEach(reset) waits for the queue to go idle before wiping
+   collections, so a late summary cannot write into the next test.
+
+Q: How do you test the OpenAI adapters without network?
+A: Both providers accept an injected fetchImpl. Tests assert the exact URL,
+   auth header, body and multipart fields, then simulate upstream 500s, network
+   errors, malformed JSON and timeouts via an aborting fake.
+
+Q: Which bugs did the tests catch?
+A: A state-machine bug where processing had no allowed transition, so every
+   successful stop would have thrown; a wrong relative path in audioStore that
+   wrote outside the backend; CORS rejections returning 500 instead of 403; a
+   cross-test race where a late job leaked into the next test; and a
+   cold-database search failure when the text index was not ready.
+
+Q: What is not tested?
+A: The S3 driver and the real BullMQ driver are not exercised against live
+   services; there is no coverage threshold, no browser end-to-end test, and
+   load testing is a manual script rather than a CI gate.
+
+Q: Why mongodb-memory-server instead of Docker Mongo?
+A: Tests must run on any machine or CI with Docker stopped, and each run starts
+   from a perfectly empty, isolated database. The app still speaks the real
+   MongoDB wire protocol, so nothing about queries is faked.
+
+Q: What are the test suites?
+A: auth (12), meetings (20), ownership (8), socket (18), transcription (24),
+   queue (5), summary (13), search-export (10), security (8), rate-limit (1).
+
+
+================================================================================
+10. PRODUCTION & SCALING
+================================================================================
+
+Q: How does the app start and stop?
+A: server.js connects Mongo, starts the realtime bus and queue, then listens.
+   On SIGINT/SIGTERM it closes Socket.IO, stops the queue, stops the bus,
+   disconnects Mongo, and exits - with a bounded drain timeout.
+
+Q: How do you observe it?
+A: Every response carries x-request-id; every request logs method, path,
+   status, duration, user and request id. /health reports dependency state
+   without side effects, and authenticated /metrics exposes counters and
+   uptime.
+
+Q: What are the bottlenecks?
+A: STT/AI latency and cost dominate; MongoDB is next (offset pagination, text
+   search at scale); Redis throughput for jobs; and socket memory for
+   concurrent recordings. Mitigations: more workers, cursor pagination, a
+   dedicated search engine, and backpressure limits.
+
+Q: What would you do before calling it production-ready?
+A: Add a multi-stage Dockerfile and CI, use managed Mongo/Redis, put TLS and a
+   reverse proxy in front, move rate limiting to a Redis store, add refresh
+   tokens, build indexes explicitly on deploy, add OpenTelemetry tracing, and
+   wire the frontend.
+
+Q: Why no Dockerfile for the app?
+A: docker-compose.yml currently provides infrastructure only (Mongo + Redis).
+   Containerizing the API and worker is a deployment task I would add next,
+   alongside CI.
+
+Q: How do you handle config across environments?
+A: One config module reads process.env once and validates it at boot. Unknown
+   providers/drivers fail fast instead of silently falling back, and production
+   requires real secrets. Queue, AI and storage all follow the same
+   env-driven factory pattern.
+
+
+================================================================================
+11. BEHAVIORAL / JUDGEMENT QUESTIONS
+================================================================================
+
+Q: What was the hardest bug?
+A: The async stop change. Phase 4 moved transcription into a worker, so
+   recording:stop no longer returns the transcript. Existing socket tests
+   assumed a synchronous result; I had to redefine the ack contract and make
+   the tests wait for the real events. It taught me that a transport contract
+   is an API and changing it needs documentation, not just code.
+
+Q: What tradeoff are you most aware of?
+A: The inline queue default. It makes development and tests fast and
+   dependency-free, but it is not representative of production delivery
+   semantics. I mitigated that by giving both drivers the same
+   retry/idempotency contract and by testing the pipeline end to end.
+
+Q: What are you most proud of?
+A: The failure semantics: audio is durable before a job exists, retries are
+   bounded, only the final attempt reports failure, and both pipelines are
+   idempotent. A provider outage does not lose the recording or corrupt the
+   transcript.
+
+Q: What would you redesign?
+A: Authentication. I would add short-lived access tokens with rotating refresh
+   tokens, and move rate limiting to Redis so limits are shared across
+   instances. I would also split the transcript into its own collection once
+   meetings grow large.
+
+
+================================================================================
+12. TRAP QUESTIONS (PREPARE THESE)
+================================================================================
+
+Q: Is JWT secure?
+A: Signed and stateless, but not revocable by itself. We re-fetch the user per
+   request so deactivation works; logout is client-side. Refresh/rotation or a
+   denylist would complete it.
+
+Q: Does your queue give exactly-once processing?
+A: No, at-least-once. Idempotent handlers make the effect happen once.
+
+Q: What if two workers process the same job?
+A: Deterministic job IDs prevent duplicate enqueue; session guards prevent
+   duplicate writes. A true concurrent race could still lose an update -
+   atomic operators or optimistic concurrency would close that.
+
+Q: Why not SQL?
+A: The meeting is a document-shaped aggregate read as a whole. Postgres would
+   give stronger transactions and joins; we chose Mongo for the nested
+   document and built-in text index.
+
+Q: What if Mongo dies?
+A: Requests fail with 500s, /health shows disconnected, and the process stays
+   up. The driver reconnects; jobs retry if Mongo was temporarily unavailable.
+
+Q: What if the worker dies mid-job?
+A: BullMQ's lock/stalled-job handling retries it; the audio is already
+   persisted and the apply step is idempotent.
+
+Q: How do you stop abuse?
+A: Rate limits, body caps, audio caps, a mime allowlist, validation, and auth
+   on every route.
+
+Q: Why 25 MB?
+A: It matches the STT provider's upload limit, so we fail early instead of
+   after a long upload.
+
+Q: What is not done?
+A: Frontend wiring, CI, an app Dockerfile, refresh tokens, distributed rate
+   limiting, and live integration tests for S3/BullMQ.
+
+Q: Why 404 not 403?
+A: To avoid leaking whether another user's meeting exists. The same 404 is
+   returned for foreign, unknown and deleted ids.
+
+Q: How does the client know processing finished?
+A: It listens for processing:completed / summary:completed (or failed), and can
+   always poll GET /meetings/:id as a fallback.
+
+Q: Why did you choose 202 instead of waiting?
+A: Waiting would tie up a request and a socket for the length of an external
+   STT/AI call, and a timeout would lose the work. 202 + events is more
+   resilient and scales better.
+
+
+================================================================================
+13. WHITEBOARD: THE STOP PIPELINE
+================================================================================
+
+recording:stop
+  |-- assemble chunks (seq order)
+  |-- storage.save(audio)                     <- durable first
+  |-- meeting.status = processing
+  |   + recordingSessionId + lastAudioKey
+  |-- enqueue transcribe (deterministic jobId)
+  +-- ack { queued: true, jobId }
+        |
+        v
+     worker
+  |-- read audio
+  |-- STT provider -> segments -> lines
+  |-- publish transcription:final
+  |-- applyTranscription (session guard)
+  |-- publish meeting:status(completed) + processing:completed
+  |-- enqueue summarize
+  +-- delete audio (unless KEEP_AUDIO)
+        |
+        v
+     summary worker
+  |-- load meeting + transcript
+  |-- AI provider -> raw JSON
+  |-- schema.normalizeSummary()              <- untrusted output gate
+  |-- applySummary (AI items only; manual preserved)
+  +-- publish summary:completed | summary:failed
+
+
+================================================================================
+14. FINAL TIP
+================================================================================
+
+Whenever you mention a feature, add the REASON and one TRADEOFF. That is what
+separates "I built it" from "I designed it".
+
+The strongest stories in this project:
+  1. Ownership enforced inside the repository filter, not in controllers.
+  2. Two-layer idempotency (deterministic job ids + session guards).
+  3. Audio is durable before the job exists, so a provider outage never loses
+     the recording.
+
+================================================================================
+END OF INTERVIEW GUIDE
+================================================================================

@@ -1,0 +1,787 @@
+================================================================================
+MEETLY AI - BACKEND ARCHITECTURE
+================================================================================
+Project : Meetly AI (AI Meeting Summarizer) - Backend
+Location: Mern project/Meetly AI/Backend
+Stack   : Node.js 22 + Express 4 + MongoDB (Mongoose 8) + JWT
+          Socket.IO 4 (realtime: rooms, streaming, transcript events)
+          Speech-to-text provider layer (stub default | OpenAI Whisper)
+          BullMQ 5 + Redis (background jobs: inline default in dev/test)
+          AI summary provider layer (stub default | OpenAI chat completions)
+          Storage adapter (local disk default | S3-compatible object storage)
+          Jest + Supertest + mongodb-memory-server + socket.io-client (tests)
+          Docker Compose (MongoDB 7 + Redis 7 for local dev)
+Purpose : Explain HOW the code is organised and HOW a request flows, without
+          duplicating code listings.
+Companion files:
+          PROGRESS.txt  - phase-by-phase status, what was built, test results
+          README.md     - setup and run instructions
+          ../Frontend/ARCHITECTURE.txt - the client this API serves
+
+
+================================================================================
+1. HIGH-LEVEL OVERVIEW
+================================================================================
+A layered REST API. Each layer only calls the one below it:
+
+    +--------------------------------------------------------------+
+    |  ROUTES            "which URL maps to which handler"         |
+    |  /auth, /meetings, /health   + rate limiters                |
+    +-------------------------------|------------------------------+
+                                    | validation chains + validate
+    +-------------------------------v------------------------------+
+    |  CONTROLLERS       "HTTP adapter"                            |
+    |  read req -> call service -> shape JSON response             |
+    +-------------------------------|------------------------------+
+                                    | plain objects / AppErrors
+    +-------------------------------v------------------------------+
+    |  SERVICES          "business rules"                          |
+    |  ownership, field whitelist, auth rules, nested items        |
+    +-------------------------------|------------------------------+
+                                    | documents / null
+    +-------------------------------v------------------------------+
+    |  REPOSITORIES      "storage"                                 |
+    |  the ONLY files that build MongoDB queries                   |
+    +-------------------------------|------------------------------+
+                                    +--> MODELS (schemas + indexes)
+    +--------------------------------------------------------------+
+    |  CROSS-CUTTING     middlewares: auth(JWT), validation, CORS, |
+    |  helmet, rate limit, centralized error handler, logger       |
+    +--------------------------------------------------------------+
+
+Two rules keep this from collapsing into one file:
+  - Controllers never hold business logic (no if-owner checks, no bcrypt).
+  - Only repositories touch the database, and they always filter by owner.
+
+A second, parallel edge sits on the SAME HTTP server: the Socket.IO layer
+(src/socket/). It has its own handshake authentication, its own per-connection
+session state machine and its own room-based fan-out, but it reuses the same
+repositories and services, so REST and realtime can never disagree about
+ownership. See section 7.
+
+A THIRD edge runs outside the request path: background workers (section 8).
+The socket only stores the recording and enqueues a job; a worker performs
+speech-to-text, persists the transcript, then queues the AI summary
+(section 9). In production the worker can be a separate process, so realtime
+events travel through a small bus (in-process EventEmitter + optional Redis
+pub/sub) instead of calling sockets directly.
+
+
+================================================================================
+2. DIRECTORY MAP
+================================================================================
+  Meetly AI/Backend
+    package.json            deps + scripts (start / dev / worker / test /
+                            smoke / load / query-plans)
+    .env.example            every environment variable, documented
+    docker-compose.yml      MongoDB 7 + Redis 7 for local development
+    README.md               setup instructions
+    PROGRESS.txt            phase status + per-phase report
+    ARCHITECTURE.txt        this file
+
+    src/
+      server.js             process entry: connect DB, start queue/realtime,
+                            listen, graceful shutdown (SIGINT/SIGTERM)
+      worker.js             standalone BullMQ worker entry (`npm run worker`);
+                            refuses to run with QUEUE_DRIVER=inline
+      app.js                createApp() - builds Express WITHOUT connecting
+                            to the DB, so tests can import it safely
+
+      config/
+        env.js              reads .env ONCE, validates (JWT_SECRET and
+                            MONGO_URI mandatory in production; provider/
+                            driver combinations validated at boot), parses
+                            CORS origins, limits, queue, AI and storage
+        db.js               mongoose connect/disconnect lifecycle
+
+      models/
+        serialize.js        shared toJSON transform: _id -> id, strip __v
+        User.js             email (unique), password (bcrypt, select:false)
+        Meeting.js          the aggregate root + subdocuments + indexes
+
+      repositories/
+        userRepository.js  users collection access
+        meetingRepository.js  meetings collection access; EVERY query is
+                            owner-scoped (this is the security boundary)
+
+      services/
+        authService.js      register / login / me  (bcrypt + JWT signing)
+        meetingService.js    CRUD + action items + field whitelist +
+                            beginProcessing/applyTranscription (idempotent) +
+                            applySummary + searchMeetings + exportMeeting
+        realtime.js         event bus: local EventEmitter + optional Redis
+                            pub/sub, so a separate worker can notify sockets
+        queue/              background jobs (Phase 4), see section 8
+          jobTypes.js        JOB_TYPES + jobIdFor() deterministic ids
+          inlineDriver.js    QUEUE_DRIVER=inline - in-process, same retry
+                            and duplicate semantics, no Redis
+          bullmqDriver.js    QUEUE_DRIVER=bullmq - Queue + Worker + backoff
+          processors.js      registers transcribe/summarize handlers
+          index.js           factory + enqueue/start/stop/whenIdle
+        processing/         worker-side pipelines
+          recordingPipeline.js  audio -> STT -> transcript -> events -> summary job
+          summaryPipeline.js    transcript -> AI -> validated summary -> events
+          attempts.js           final-attempt helper shared by both
+        transcription/      speech-to-text (Phase 3), see section 7H
+          provider.js        TranscriptionError + provider contract
+          stubProvider.js    STT_PROVIDER=stub - offline, deterministic
+          openaiProvider.js  STT_PROVIDER=openai - Whisper API adapter
+          segments.js        segments -> transcript line shape
+          index.js           getTranscriber() factory (env-driven, cached)
+        ai/                 AI summaries (Phase 5), see section 9
+          provider.js        AIError + provider contract
+          stubProvider.js    AI_PROVIDER=stub - offline extractive summary
+          openaiProvider.js  AI_PROVIDER=openai - JSON-mode chat completion
+          schema.js          normalizeSummary(): untrusted output validation
+          index.js           getSummarizer() factory (env-driven, cached)
+        storage/            audio storage (Phase 6), see section 10
+          localDriver.js     STORAGE_DRIVER=local - storage/ on disk
+          s3Driver.js        STORAGE_DRIVER=s3 - lazy-loaded AWS SDK v3
+          index.js           getStorage() factory (env-driven, cached)
+
+      controllers/
+        authController.js   thin: req -> service -> res
+        meetingController.js thin: req.user.id is the owner
+
+      routes/
+        index.js            mounts /health, /metrics, /auth (rate-limited),
+                            /meetings
+        auth.routes.js      register, login, me
+        meeting.routes.js   CRUD + search + export + summary + retry +
+                            nested action items (/search BEFORE /:id)
+
+      socket/                realtime layer (Phase 2), see section 7
+        events.js           event + error-code contract (shared with tests)
+        socketAuth.js       handshake JWT middleware (io.use)
+        audio.js            audio chunk validation (mime, size, base64) +
+                            assembleAudio() (seq-ordered reassembly)
+        transcriber.js      SessionTranscriber - LIVE PREVIEW lines only;
+                            the final transcript comes from the provider (7H)
+        index.js            createSocketServer(): rooms, state machine,
+                            rate limit, persistence, event emission
+
+      middlewares/
+        auth.js             protect: verify JWT -> load user -> req.user
+        validate.js         express-validator errors -> one 400 envelope
+        errors.js           notFoundHandler + errorHandler (error mapping)
+        rateLimit.js        apiLimiter (global) + authLimiter (strict)
+        cors.js             origin allowlist from CORS_ORIGIN (403 envelope)
+        requestId.js        x-request-id correlation id (safe echo or UUID)
+        requestLogger.js    one structured log line per request + metrics
+
+      validators/
+        auth.validators.js     register/login chains
+        meeting.validators.js  list/search/export/summary/retry/create/
+                               update/action-item chains
+
+      utils/
+        errors.js           AppError hierarchy + ok() response envelope
+        asyncHandler.js     catches async rejections for Express 4
+        logger.js           leveled JSON logger, redacts secrets
+        metrics.js          in-process counters + uptime (/metrics)
+        audioStore.js       save/read/delete audio through the storage
+                            adapter; keeps failed recordings for retry
+
+    scripts/
+      smoke-socket.js       live REST + Socket.IO end-to-end check
+      load-test.js          read-path latency percentiles (no dependency)
+      query-plans.js        Mongo winning plan for list + text search
+
+    tests/
+      globalSetup.js        starts in-memory MongoDB, sets MONGO_URI
+      globalTeardown.js     stops it
+      setup.js              test env (JWT secret, limits off, inline queue,
+                            stub AI/STT, local storage)
+      helpers.js            DB lifecycle, authed request factories,
+                            startServer() (HTTP + Socket.IO on a free port),
+                            waitFor() for async worker events
+      auth.test.js          12 tests - registration/login/token guard
+      meetings.test.js      20 tests - CRUD + action items + validation
+      ownership.test.js      8 tests - cross-account isolation
+      socket.test.js        18 tests - socket auth, ownership, state machine,
+                            audio validation, transcript persistence
+      transcription.test.js 24 tests - provider factory, stub contract,
+                            OpenAI adapter request + error taxonomy (fake
+                            fetch), segment mapping, audio reassembly,
+                            provider-failure pipeline end to end
+      queue.test.js          5 tests - async execution, duplicate job ids,
+                            retry count, final failure, idempotency keys
+      summary.test.js       13 tests - AI factory/stub/schema, OpenAI request
+                            + errors, e2e summary, force, manual items
+      search-export.test.js 10 tests - owner-scoped search/paging, md/txt/json
+                            exports, storage adapter round-trip/traversal
+      security.test.js       8 tests - helmet, CORS, request id, body cap,
+                            NoSQL injection, metrics auth
+      rate-limit.test.js     1 test  - 429 envelope after auth limit
+
+
+================================================================================
+3. REQUEST LIFECYCLE
+================================================================================
+Example: PATCH /api/v1/meetings/65f3.../action-items/9a1c... { completed: true }
+
+  1. requestId assigns/echoes x-request-id; helmet sets security headers; CORS
+     checks the origin (a rejected origin answers 403 with the JSON envelope).
+  2. express.json parses the body (capped at BODY_LIMIT, default 1mb).
+  3. requestLogger starts timing; apiLimiter counts the request against the
+     global quota.
+  4. meeting.routes: `protect` runs first
+       - Authorization: Bearer <jwt>
+       - jwt.verify() with the server secret -> payload.sub
+       - load user by id -> reject if missing/deactivated
+       - req.user is now the ONLY identity the rest of the request trusts
+  5. Validation chains run (param id is a mongo id, itemId present, body has
+     at least one known field) -> `validate` turns failures into 400.
+  6. meetingController.updateActionItem passes req.user.id + params + body
+     to the service.
+  7. meetingService:
+       - repository.findById({ _id, owner }) -> miss = 404
+       - find the nested action item by its UUID -> miss = 404
+       - apply whitelisted fields, save()
+  8. controller replies with the standard envelope:
+       { success: true, data: <action item> }
+  Any thrown AppError short-circuits to errorHandler, which maps mongoose
+  validation / cast / duplicate-key / body-parser errors onto 400/404/409/413
+  and answers everything else with an opaque 500 (full stack only in the log).
+
+
+================================================================================
+4. DATA MODEL
+================================================================================
+  User
+    id, name, email (unique, lowercase), password (bcrypt hash, select:false),
+    role ['user'|'admin'], avatar, isActive, createdAt, updatedAt
+
+  Meeting  (aggregate root - mirrors Frontend/src/types/index.ts exactly)
+    id            string (UUID-shaped hex of Mongo _id)
+    owner         ObjectId -> User     (server-set, never client-writable)
+    title         string
+    date          Date (ISO on the wire)
+    duration      number  ** ALWAYS SECONDS **
+    status        'completed' | 'processing'
+    participants  [{ id, name, email?, role? }]
+    summary       string
+    keyPoints     string[]
+    decisions     string[]
+    actionItems   [{ id, task, assignee, dueDate, completed,
+                     source: 'manual' | 'ai' }]
+    notes         string
+    transcript    [{ id, speaker, timestamp (seconds), text }]
+
+    --- Phase 4 processing bookkeeping ---
+    recordingSessionId   string | null   session currently/last processed
+    transcriptSessionId  string | null   idempotency guard: transcript applied
+    lastAudioKey         string | null   storage key of the assembled audio
+    lastAudioMime        string | null
+
+    --- Phase 5 summary state ---
+    summaryStatus        'pending' | 'completed' | 'failed' | null
+    summaryProvider      string | null   'stub' | 'openai' | ...
+    summaryGeneratedAt   Date | null
+    summarySessionId     string | null   idempotency guard: summary applied
+
+Conventions shared with the frontend:
+  - Durations are seconds; timestamps in the transcript are seconds from the
+    start of the recording.
+  - `id` is the only identifier clients ever see (mongoose _id is stripped by
+    the toJSON transform in models/serialize.js).
+  - Nested items carry their own UUID `id` and are schema-level `_id: false`,
+    so action items and transcript lines round-trip identically to the client
+    type definitions.
+
+Index plan (defined in models/Meeting.js):
+    { owner: 1, date: -1 }        -> list page: "my meetings, newest first"
+    { owner: 1, status: 1 }       -> dashboard status counts
+    { title: text, summary: text, notes: text }  -> Phase 6 search
+    users.email unique            -> registration race safety (error 11000)
+All queries are owner-scoped first, so the text index only narrows candidates
+within the caller's own documents.
+
+
+================================================================================
+5. AUTHENTICATION & OWNERSHIP (the security core)
+================================================================================
+  - Register -> bcrypt (cost 12) -> JWT signed with JWT_SECRET, exp = JWT_EXPIRES_IN.
+  - Login: the user is re-fetched (with the hash) on every request via
+    `protect`, so deleting/disabling an account invalidates access at once,
+    not at token expiry.
+  - Anti-enumeration: an unknown email still runs a bcrypt compare against a
+    dummy hash, and both failure modes return the identical
+    "Invalid email or password".
+  - Ownership: `owner` is NEVER read from the request. It always comes from
+    req.user.id and is embedded in the repository query filter. Foreign ids,
+    unknown ids and deleted ids all produce the same 404 - a client cannot
+    tell "not mine" from "does not exist", so meeting ids cannot be probed.
+  - Forbidden (403) is deliberately unused for ownership: 404 leaks less.
+
+
+================================================================================
+6. VALIDATION & ERROR CONTRACT
+================================================================================
+Validation is declarative: chains in src/validators/*, executed by
+middlewares/validate.js. Controllers receive data only if it is valid.
+
+Success:  200/201 { success: true, data, meta? }
+Failure:  4xx/5xx { success: false, error: { message, code, details?, stack? } }
+
+  code: validation_error | unauthorized | not_found | conflict |
+        bad_request | payload_too_large | too_many_requests | internal_error
+  details: [{ field: "body.title", message: "Title is required" }]
+  stack: non-production only, first 5 frames (never in production)
+
+Error mapping lives in one place (middlewares/errors.js):
+  mongoose ValidationError -> 400 with field details
+  CastError                -> 404
+  duplicate key (11000)    -> 409
+  entity.too.large         -> 413
+  everything else          -> 500 opaque + full stack in the log
+
+
+================================================================================
+7. REALTIME LAYER (SOCKET.IO)
+================================================================================
+Socket.IO is attached to the SAME HTTP server as Express, so REST and realtime
+share one port, one origin and one CORS config. Everything lives in src/socket/.
+
+  A. Two checks, two jobs
+     handshake (io.use)   WHO is this socket?
+                          JWT from { auth: { token } } -> verify signature ->
+                          load user (must exist + be active) -> socket.data.user
+                          Fails -> client gets `connect_error`, no handler runs.
+     join event           WHAT may it touch?
+                          owner-scoped repository lookup ({ _id, owner })
+                          malformed id  -> bad_request   (same idea as REST)
+                          foreign id    -> not_found     (same as missing id)
+
+  B. Room per meeting
+     Room name: `meeting:<id>`.
+     join twice        -> idempotent ack { alreadyJoined: true }
+     join another      -> leaves the previous room first
+     leave / disconnect -> socket.io drops it from every room automatically
+
+  C. Session state machine (socket.data.session.state)
+        idle -> recording -> paused -> recording -> processing -> completed
+        any unexpected transition -> ack { code: 'invalid_state' }
+     Same four concepts the frontend models (idle/recording/paused/processing),
+     plus completed/failed terminal states.
+
+  D. Audio path
+     client:  audio:chunk { seq, mime, data(base64) }
+     server:  shape check -> base64 check -> mime allowlist -> 512KB cap
+              -> sliding-window throttle (120 chunks / 10 s)
+              -> session budget = config.stt.maxAudioBytes (25MB, the engine's
+                 upload limit - fail early, not after the provider rejects it)
+              -> bytes stored per chunk {seq, bytes} + container mime
+              -> SessionTranscriber.ingest() -> transcription:partial +
+                 speaker:detected broadcast to the room (LIVE PREVIEW only)
+     Storage: audio stays in memory while recording. On stop it is written
+              through the storage adapter BEFORE a job is enqueued (section
+              10). A successful transcription deletes it unless KEEP_AUDIO;
+              a failed one is kept so the retry endpoint can re-run it.
+
+  E. Stop pipeline (the events the frontend waits for)
+     Phase 4 moved transcription OFF the socket request path. Stop now only
+     does cheap, durable work and then hands over to a worker:
+
+     recording:stop  (socket handler)
+       -> meeting:status { processing } + processing:started
+       -> assembleAudio(chunks sorted by seq) -> one Buffer
+       -> storage.save(audio, audio/<meetingId>-<ts>.<ext>)
+       -> meetingService.beginProcessing(): DB status='processing',
+          recordingSessionId, lastAudioKey, lastAudioMime
+       -> enqueue transcribe job with a deterministic job id
+       -> ack { state:'processing', queued:true, jobId, audioSaved }
+          (in-memory audio is released; the request does not wait for STT)
+
+     worker (recordingPipeline, section 8)
+       -> storage.read(lastAudioKey)
+       -> provider.transcribe(audio, { mime, meetingId })
+       -> mapSegmentsToTranscript(segments)
+       -> transcription:final { lines[], provider }  (authoritative, replaces
+          the live preview the room saw while recording)
+       -> meetingService.applyTranscription() (transcriptSessionId guard)
+       -> meeting:status { completed } + processing:completed
+       -> enqueue summarize job when lines.length > 0
+       -> delete audio unless KEEP_AUDIO
+       -> empty recording (no chunks): completes with 0 lines, no engine call
+       -> failure: retry with backoff; on the FINAL attempt:
+          meeting:status { failed } + processing:failed
+          { reason, code, audioSaved } - audio is kept, meeting stays
+          'processing' in MongoDB as the retry marker
+
+     Retry: POST /meetings/:id/transcription/retry enqueues the same stored
+     audio again (new job id, same recordingSessionId), so a provider outage
+     never forces the user to re-record.
+
+  F. Transcript ownership
+     Lines are produced SERVER-SIDE from streamed audio, never accepted from a
+     client payload, so no user can inject text into a meeting they do not own.
+
+  G. Preview vs final
+     src/socket/transcriber.js (SessionTranscriber) produces the instant
+     transcription:partial lines the user sees WHILE recording - a deterministic
+     preview, not the engine. The FINAL transcript always comes from the
+     provider on stop and is what gets persisted; the room is told the truth
+     twice, and the second time wins.
+
+  H. Speech-to-text layer (src/services/transcription/)
+     ONE contract:  provider.transcribe(audio, { mime, meetingId })
+                      -> { provider, segments[] }
+                    segment = { speaker?, start?, end?, text }  (SECONDS)
+
+       STT_PROVIDER=stub     (default) offline + deterministic, no key: splits
+                             audio into 8192-byte windows and maps each to a
+                             demo line - dev/CI/tests need zero external deps
+       STT_PROVIDER=openai   Whisper-compatible multipart POST with injectable
+                             fetch (unit-tested without network), 60s abort
+                             timeout, verbose_json segments
+
+     Factory: getTranscriber() reads config.stt, caches one instance.
+     Switching engines = one .env line, never a code change.
+
+     segments.js is the single place that decides the persisted line shape
+     { id, speaker, timestamp(seconds), text } - blank text dropped, speaker
+     falls back to the session's last detected speaker then 'Speaker 1'.
+
+     Failure taxonomy (all typed TranscriptionError codes, surfaced through
+     processing:failed.reason asynchronously, after the final retry):
+       empty_audio | stt_upstream_error | stt_unreachable | stt_bad_response
+       | stt_timeout | stt_not_configured
+     Config guard: STT_PROVIDER=openai without OPENAI_API_KEY refuses to BOOT.
+     The key never leaves the server (Authorization header only).
+
+
+================================================================================
+8. BACKGROUND PROCESSING (PHASE 4)
+================================================================================
+The socket/HTTP layer never runs speech-to-text or AI inline. It enqueues a
+job and answers immediately; a worker does the slow work and reports through
+the same events the frontend already consumes.
+
+  A. Driver abstraction (src/services/queue/)
+     ONE tiny contract - process(name, handler) / add(name, data, opts) /
+     start() / close() - with two implementations:
+
+       QUEUE_DRIVER=inline   (default dev/test) in-process driver. Jobs run on
+                             setImmediate, with the same attempt count,
+                             exponential backoff and deterministic job ids as
+                             BullMQ. No Redis, no extra process - this is what
+                             keeps `npm test` infrastructure-free.
+       QUEUE_DRIVER=bullmq   (default production) Queue + Worker on Redis,
+                             exponential backoff, removeOnComplete/Fail,
+                             concurrency from QUEUE_CONCURRENCY.
+
+     Redis is probed before the API starts accepting traffic: an unreachable
+     Redis fails the boot with a clear message instead of silently accepting
+     recordings that can never be processed.
+
+  B. Jobs and idempotency
+       transcribe-recording  { meetingId, ownerId, sessionId, audioKey, mime }
+       summarize-meeting     { meetingId, ownerId, sessionId, force }
+     Job ids are deterministic: `<type>-<meetingId>-<sessionId>`
+     (jobTypes.jobIdFor). BullMQ rejects a duplicate id, so a double click,
+     a client retry or a worker restart cannot run the same session twice.
+     The meeting document is the second guard: applyTranscription() and
+     applySummary() compare transcriptSessionId / summarySessionId and return
+     { duplicate:true } without writing.
+
+  C. Failure semantics
+     - A job throws -> the driver retries with exponential backoff
+       (QUEUE_ATTEMPTS, QUEUE_BACKOFF_MS).
+     - Only the FINAL attempt publishes processing:failed, so a transient
+       provider hiccup does not flash a failure in the UI.
+     - Audio is never deleted on failure; the retry endpoint re-runs it.
+     - A failed summary does NOT damage the transcript: the meeting stays
+       'completed', only summaryStatus becomes 'failed'.
+
+  D. Realtime across processes (src/services/realtime.js)
+     `publish(meetingId, event, payload)` emits on a local EventEmitter and,
+     when configured, also on a Redis channel. `subscribe()` receives both
+     local and remote events. The API socket layer has exactly one subscriber
+     that forwards each event to `meeting:<id>`. An origin id prevents the
+     publishing process from handling its own message twice. Redis fan-out is
+     enabled automatically for QUEUE_DRIVER=bullmq and can be forced off with
+     REALTIME_REDIS=false.
+
+  E. Standalone worker
+     `npm run worker` (src/worker.js) starts the same processors in a separate
+     process: connect Mongo -> start realtime -> start queue. It refuses to run
+     with an inline queue because inline jobs live inside the API process.
+     Graceful shutdown stops the queue first, then the bus, then MongoDB.
+
+  F. Queue chaining
+     recordingPipeline returns a summary job descriptor; processors.js
+     enqueues it only when the transcript has lines. If the enqueue itself
+     fails, the transcript stays saved and the meeting is marked
+     summaryStatus='failed' with summary:failed - a transcription is never
+     retried just because the summary queue was unavailable.
+
+
+================================================================================
+9. AI SUMMARISATION (PHASE 5)
+================================================================================
+  A. Provider contract (src/services/ai/)
+       provider.summarize({ meeting, transcript })
+         -> { summary, keyPoints[], decisions[], actionItems[] }
+
+       AI_PROVIDER=stub     (default) offline extractive summariser: picks
+                            key lines, detects decision language, turns
+                            commitment language into action items. Deterministic
+                            so the whole pipeline is testable with no key.
+       AI_PROVIDER=openai   POST /chat/completions with JSON mode, injectable
+                            fetch (unit-tested without network), AbortController
+                            timeout, transcript truncated to
+                            AI_MAX_TRANSCRIPT_CHARS.
+
+  B. Untrusted output
+     A model is untrusted input. schema.normalizeSummary() is the ONLY place
+     that decides what may be persisted: summary is a non-empty string, lists
+     are deduped/capped, action items accept strings or objects, invalid due
+     dates become null. A result with nothing usable raises
+     AIError('ai_bad_response') and the job fails/retries instead of writing a
+     half-empty meeting.
+
+  C. Persistence rules
+     - AI action items carry source:'ai'; manual items carry source:'manual'.
+     - Regeneration replaces only the AI set; user-created items survive.
+     - summarySessionId + summaryStatus guard duplicate jobs.
+     - POST /meetings/:id/summary returns 202; { force:true } regenerates.
+       A second non-forced request answers 409.
+
+  D. Events
+     summary:started -> summary:completed { summary, keyPoints, decisions,
+     actionItems, provider } | summary:failed { reason, code }.
+
+
+================================================================================
+10. AUDIO STORAGE, OBSERVABILITY & HARDENING (PHASE 6)
+================================================================================
+  A. Storage adapter (src/services/storage/)
+       local (default)  writes under STORAGE_LOCAL_DIR (default storage/).
+                        Keys are relative POSIX paths; absolute paths and
+                        '..' traversal are rejected.
+       s3               any S3-compatible endpoint (AWS, MinIO, R2). The AWS
+                        SDK is required lazily, so local/test runs never load
+                        it. Credentials come from env or the standard AWS
+                        provider chain.
+     Everything above the adapter deals in opaque keys, never file paths, so
+     moving audio to object storage is an env change.
+
+  B. Audio lifecycle
+       stop      -> save (durable before enqueue)
+       success   -> delete unless KEEP_AUDIO=true
+       failure   -> keep (retry endpoint)
+     Failed transcriptions are therefore never lost to a provider outage.
+
+  C. Observability
+       x-request-id   assigned/echoed on every response, present in logs
+       requestLogger  one structured line per request: method, path, status,
+                      duration, userId, requestId
+       /health        public; reports mongo/queue/storage/stt/ai dependency
+                      state without touching the queue
+       /metrics       authenticated; uptime + counters (http_requests_total,
+                      http_errors_total, transcriptions_*, summaries_*)
+       scripts/       smoke-socket.js (end-to-end), load-test.js (p50/p95/p99),
+                      query-plans.js (winning plan, docsExamined vs nReturned)
+
+  D. Search
+       GET /meetings/search uses the existing {title,summary,notes} text index
+       with an owner filter, so the index only narrows the caller's own
+       documents. If the index is still building (fresh DB), repository.search
+       falls back to a case-insensitive regex instead of returning 500; the
+       response meta.mode says which path ran.
+
+  E. Exports
+       GET /meetings/:id/export?format=md|txt|json builds the document from
+       the loaded meeting (owner-scoped), sets Content-Disposition, and never
+       exposes a filesystem path. Markdown and text share one renderer.
+
+
+================================================================================
+11. SECURITY & PERFORMANCE BASELINE
+================================================================================
+  helmet                       security headers on every response
+  CORS                         allowlist from CORS_ORIGIN, fails closed in prod
+  express-rate-limit           300 req/15 min global, 50/15 min on /auth
+  body size cap                express.json limit = BODY_LIMIT (1mb)
+  request validation           every write endpoint has explicit chains
+  NoSQL injection              object values (e.g. {$gt:''}) fail the string
+                                validators instead of reaching a query
+  centralized error handling   no stack/collection leaks to clients
+  request correlation          x-request-id echoed only when it matches a safe
+                                pattern, otherwise replaced (log injection)
+  CORS rejection               typed 403 in the standard envelope, not a 500
+  metrics access               /metrics requires authentication; /health
+                                exposes dependency names only, no secrets
+  secrets                      only in .env (git-ignored), JWT_SECRET required
+                                in production, never sent to the frontend
+  logging                      leveled JSON, redacts password/token/secret;
+                                request bodies are never logged
+  graceful shutdown            SIGINT/SIGTERM -> drain -> stop queue -> stop
+                                realtime -> close pool -> exit
+  indexes                      owner+date, owner+status, text, unique email
+  lean reads                    list/search endpoints use .lean()
+  parallel count+page          Promise.all in the list/search repositories
+  socket handshake auth        io.use() rejects unauthenticated connections
+  socket ownership             every join re-checks { _id, owner }
+  socket rate limits           120 chunks/10s/socket, 512KB/chunk,
+                                25MB/session (= engine upload cap),
+                                1MB maxHttpBufferSize
+  audio type allowlist         only known audio containers pass validation
+  storage key safety           absolute paths and '..' traversal rejected by
+                                both drivers; keys are server-generated
+  queue boot safety            bullmq without reachable Redis fails the boot;
+                                inline jobs never leave the process
+  STT/AI key handling          OPENAI_API_KEY server-side only, never in a
+                                response; boot fails fast if a provider that
+                                needs it is selected without it
+  provider timeouts            AbortController (STT 60s, AI AI_TIMEOUT_MS) so a
+                                hanging upstream cannot hold a worker slot
+  failed transcription audio   kept through the storage adapter so a retry can
+                                re-run it instead of re-recording
+  body size cap                oversized JSON -> 413 envelope (tested)
+
+
+================================================================================
+12. TESTING STRATEGY
+================================================================================
+  Jest + Supertest against the REAL Express app and a REAL MongoDB
+  (mongodb-memory-server - no mocks, no Docker required for `npm test`).
+
+  globalSetup  starts a fresh in-memory mongod, exports MONGO_URI to workers
+  setup.js     NODE_ENV=test, fixed JWT secret, limits off, QUEUE_DRIVER=inline,
+               AI_PROVIDER=stub, STORAGE_DRIVER=local, fast retries (10ms)
+  helpers.js   connect/reset/disconnect + register()/authedUser() factories
+                + startServer(): HTTP + Socket.IO on an ephemeral port
+                + waitFor(): poll until an async worker event/job has landed
+               reset() waits for the inline queue to go idle before wiping, so
+               a late summary can never write into the next test
+  each file     beforeAll(connect) / beforeEach(reset) / afterAll(disconnect)
+
+  What is proven by tests (119 passing):
+    auth.test.js     registration, duplicate 409, field validation, login
+                     success/failure, identical 401 messages, missing token,
+                     garbage token, token forged with another secret
+    meetings.test.js create/list/pagination/sort/status filter/read/update
+                     whitelist/delete, malformed + unknown ids, empty PATCH,
+                     full action-item lifecycle
+    ownership.test.js B cannot read/update/delete A's meeting or its action
+                     items, list isolation, deleted-user token rejection,
+                     no data leaks in responses, 401 on all routes w/o token
+    socket.test.js   handshake rejection (no token / garbage / foreign secret /
+                     deleted user), socket ownership (foreign meeting ->
+                     not_found), state machine (legal and illegal transitions),
+                     audio validation (type/size/base64), end-to-end pipeline
+                     (chunks -> partials + speaker:detected -> stop ack queued
+                     -> final -> processing -> completed), transcript persisted
+                     and readable over REST, room broadcast, room cleanup
+    transcription.test.js provider factory (default stub, caching, swap/reset),
+                     stub contract, OpenAI adapter REQUEST asserted with a fake
+                     fetch and its error taxonomy, normalizeSegments fallbacks,
+                     mapSegmentsToTranscript line shape, assembleAudio seq
+                     ordering, saveFailedAudio, and the failure pipeline end to
+                     end: provider crash -> processing:failed {audioSaved:true}
+                     after the final retry, no processing:completed, meeting
+                     still 'processing', audio file kept
+    queue.test.js    inline driver: add() does not run inline, duplicate job id
+                     runs once, retries up to the attempt count, final failure
+                     recorded with its error, job ids deterministic and free of
+                     Redis-reserved characters
+    summary.test.js  provider factory + stub extraction (decisions/action
+                     items), empty-transcript rejection, schema normalisation
+                     (dedupe, blanks, string action items, due dates), empty
+                     result rejection, OpenAI JSON-mode request + error
+                     taxonomy + missing key, e2e queued summary persisted and
+                     emitted, manual items preserved + force regeneration,
+                     no-transcript 400, provider failure keeps the transcript
+    search-export.test.js owner-scoped search (never leaks another account),
+                     empty result, missing q -> 400, pagination meta,
+                     markdown/txt/json exports with headers and content,
+                     unsupported format 400, foreign/unknown 404, local storage
+                     round-trip, path traversal rejection, audioStore helpers
+    security.test.js helmet headers, x-powered-by removed, health dependency
+                     report, request-id echo/replacement, CORS allowed origin,
+                     foreign origin -> 403 envelope, 413 body cap, NoSQL
+                     operator injection -> 400, /metrics auth
+    rate-limit.test.js auth limiter returns the 429 envelope after the
+                     configured number of attempts (isolated file, low limit)
+
+
+================================================================================
+13. HOW A REQUEST BECOMES A PAGE (frontend integration)
+================================================================================
+  Frontend today:  useMeetings() -> localStorage (mock, no network)
+  Frontend target: useMeetings() -> fetch this API; recording page -> socket
+
+    localStorage loadMeetings()   ->  GET    /api/v1/meetings
+    addMeeting()                  ->  POST   /api/v1/meetings
+    updateMeeting(id, patch)      ->  PATCH  /api/v1/meetings/:id
+    deleteMeeting(id)             ->  DELETE /api/v1/meetings/:id
+    toggleActionItem()            ->  PATCH  /api/v1/meetings/:id/action-items/:itemId
+                                      { completed: true|false }
+    updateActionItem()            ->  PATCH  same endpoint, { task, assignee, dueDate }
+    deleteActionItem()            ->  DELETE /api/v1/meetings/:id/action-items/:itemId
+    (new) search box              ->  GET    /api/v1/meetings/search?q=...
+    (new) export menu             ->  GET    /api/v1/meetings/:id/export?format=md|txt|json
+    (new) regenerate summary      ->  POST   /api/v1/meetings/:id/summary { force:true }
+    (new) retry transcription     ->  POST   /api/v1/meetings/:id/transcription/retry
+    (new) login/register          ->  POST   /api/v1/auth/register | /login
+                                      store token, send Authorization: Bearer
+
+  Recording page (useRecordingSimulation -> real socket), same four states:
+
+    idle       connect io(url, { auth: { token } })
+               emit meeting:join { meetingId }        -> ack
+    recording  emit recording:start                   -> meeting:status
+               MediaRecorder ondataavailable          -> audio:chunk
+               listen transcription:partial           -> TranscriptPanel line
+               listen speaker:detected                -> speaker label
+               emit recording:pause                   -> meeting:status paused
+    paused     emit recording:resume                  -> meeting:status recording
+    processing emit recording:stop                    -> ack {queued:true}
+                                                      + processing:started
+               listen transcription:final            -> replace preview
+               listen processing:completed            -> GET /meetings/:id
+               listen summary:started|completed|failed -> summary panel
+               listen processing:failed {reason,audioSaved} -> toast + retry
+                 (the recording is kept server-side through the storage adapter;
+                  POST /transcription/retry re-runs it)
+
+  Because controllers return the SAME shape the frontend types expect
+  (id/seconds/ISO dates/nested items) and the socket events carry the same
+  transcript line shape ({id, speaker, timestamp, text}), swapping the hook
+  bodies for API calls requires no changes to pages
+  (see Frontend/ARCHITECTURE.txt s.11).
+
+
+================================================================================
+14. WHAT IS DELIBERATELY NOT HERE YET
+================================================================================
+  All six backend phases are implemented. The remaining work is integration and
+  operations, not missing features:
+
+  - Frontend wiring: useMeetings() still reads localStorage. The API shapes
+    already match Frontend/src/types/index.ts, so section 13 lists the exact
+    mapping; the recording page still uses the simulation instead of the
+    socket. This is intentionally left per phase so each layer is verified on
+    its own.
+  - CI: a job that runs `npm test` on push (and optionally `npm run load`
+    against a staging instance).
+  - Log shipping: the logger writes structured JSON to stdout; a production
+    deployment would forward it to an aggregator (the interface is one file).
+  - Metrics export: /metrics returns JSON counters; swapping in prom-client
+    changes utils/metrics.js and one route.
+  - Multi-region/HA: BullMQ + Redis already allow multiple workers, but the
+    deployment topology (managed Redis, worker autoscaling) is out of scope.
+
+  Done: Phases 1 (REST + auth), 2 (Socket.IO realtime), 3 (speech-to-text +
+  transcript storage), 4 (Redis/BullMQ background processing), 5 (AI summaries
+  with schema validation) and 6 (search, exports, storage adapter, security
+  hardening, monitoring). Stub providers keep dev/CI fully offline; the real
+  OpenAI engines are .env switches.
+
+  See PROGRESS.txt for the phase status table and the Phase 1-6 reports.
+
+
+================================================================================
+END OF DOCUMENT
