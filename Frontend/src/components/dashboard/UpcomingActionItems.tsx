@@ -9,7 +9,7 @@ import { dueLabel, isOverdue } from '../../utils/format'
 
 interface UpcomingActionItemsProps {
   items: ActionItemWithMeeting[]
-  onToggle: (meetingId: string, itemId: string) => void
+  onToggle: (meetingId: string, itemId: string) => Promise<boolean> | void
 }
 
 export function UpcomingActionItems({ items, onToggle }: UpcomingActionItemsProps) {
@@ -55,7 +55,7 @@ export function UpcomingActionItems({ items, onToggle }: UpcomingActionItemsProp
                     {item.task}
                   </p>
                   <p className="mt-1 truncate text-[10.5px] text-ink-muted">
-                    {item.assignee} ·{' '}
+                    {item.assignee.trim() || 'Unassigned'} ·{' '}
                     <Link
                       to={`/meetings/${item.meetingId}`}
                       className="transition-colors hover:text-accent"

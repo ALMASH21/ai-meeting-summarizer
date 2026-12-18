@@ -13,6 +13,7 @@ interface ActionItemCardProps {
 
 export function ActionItemCard({ item, onToggle }: ActionItemCardProps) {
   const overdue = isOverdue(item.dueDate, item.completed)
+  const assigneeLabel = item.assignee.trim() || 'Unassigned'
 
   return (
     <div
@@ -39,8 +40,8 @@ export function ActionItemCard({ item, onToggle }: ActionItemCardProps) {
         </p>
         <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[11px] text-ink-muted">
           <span className="inline-flex items-center gap-1.5">
-            <Avatar name={item.assignee} size="xs" />
-            {item.assignee}
+            <Avatar name={assigneeLabel} size="xs" />
+            {assigneeLabel}
           </span>
           <span
             className={cn(

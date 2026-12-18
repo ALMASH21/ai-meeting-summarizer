@@ -40,15 +40,25 @@ export function formatTimestamp(totalSeconds: number): string {
   return `${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`
 }
 
+function parseIso(iso: string): Date | null {
+  if (!iso) return null
+  const date = new Date(iso)
+  return Number.isNaN(date.getTime()) ? null : date
+}
+
 export function formatDate(
   iso: string,
   options: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric', year: 'numeric' },
 ): string {
-  return new Date(iso).toLocaleDateString('en-US', options)
+  const date = parseIso(iso)
+  if (!date) return '—'
+  return date.toLocaleDateString('en-US', options)
 }
 
 export function formatTime(iso: string): string {
-  return new Date(iso).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
+  const date = parseIso(iso)
+  if (!date) return '—'
+  return date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
 }
 
 export function formatDateTime(iso: string): string {
@@ -56,7 +66,8 @@ export function formatDateTime(iso: string): string {
 }
 
 export function relativeDay(iso: string): string {
-  const target = new Date(iso)
+  const target = parseIso(iso)
+  if (!target) return '—'
   const now = new Date()
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate())
   const startOfTarget = new Date(target.getFullYear(), target.getMonth(), target.getDate())
@@ -71,8 +82,9 @@ export function relativeDay(iso: string): string {
 }
 
 export function dueLabel(iso: string, completed = false): string {
+  const due = parseIso(iso)
+  if (!due) return 'No due date'
   if (completed) return formatDate(iso, { month: 'short', day: 'numeric' })
-  const due = new Date(iso)
   const now = new Date()
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate())
   const startOfDue = new Date(due.getFullYear(), due.getMonth(), due.getDate())
@@ -89,7 +101,8 @@ export function dueLabel(iso: string, completed = false): string {
 
 export function isOverdue(iso: string, completed: boolean): boolean {
   if (completed) return false
-  const due = new Date(iso)
+  const due = parseIso(iso)
+  if (!due) return false
   const now = new Date()
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate())
   const startOfDue = new Date(due.getFullYear(), due.getMonth(), due.getDate())
