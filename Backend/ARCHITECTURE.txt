@@ -710,25 +710,59 @@ the same events the frontend already consumes.
 ================================================================================
 13. HOW A REQUEST BECOMES A PAGE (frontend integration)
 ================================================================================
-  Frontend today:  useMeetings() -> localStorage (mock, no network)
-  Frontend target: useMeetings() -> fetch this API; recording page -> socket
+  Frontend today:  src/lib/api.ts -> this REST API (Bearer JWT)
+                   useAuth() -> session (login/register/me/logout)
+                   useMeetings() -> meetings + action items CRUD
+                   SummaryPage -> regenerate summary (202) + polling
+  Still simulated: RecordingPage (client-side recorder; the Socket.IO pipeline
+                   under FUTURE TARGET below is not called by the UI yet)
 
-    localStorage loadMeetings()   ->  GET    /api/v1/meetings
+  Current wiring (see Frontend/ARCHITECTURE.txt sections 4-7):
+
+    authApi.register/login        ->  POST   /api/v1/auth/register | /login
+                                      returns { user, token }; token stored in
+                                      localStorage key "meetly.token.v1"
+    authApi.me                    ->  GET    /api/v1/auth/me
+                                      (session restore on boot; invalid token
+                                      -> 401 -> token cleared)
+    every authenticated request   ->  Authorization: Bearer <token>
+                                      401 on a token-bearing request clears the
+                                      token and returns the app to AuthPage
+    useMeetings reloadMeetings()  ->  GET    /api/v1/meetings?page=N&limit=100&sort=newest
+                                      (loops pages while meta.hasMore; newest
+                                      first; response items use `id`, no `_id`)
     addMeeting()                  ->  POST   /api/v1/meetings
+                                      then POST .../action-items per starter item
+                                      then GET /api/v1/meetings/:id for aggregate
     updateMeeting(id, patch)      ->  PATCH  /api/v1/meetings/:id
+                                      (title, notes, ... whitelisted fields)
     deleteMeeting(id)             ->  DELETE /api/v1/meetings/:id
     toggleActionItem()            ->  PATCH  /api/v1/meetings/:id/action-items/:itemId
                                       { completed: true|false }
-    updateActionItem()            ->  PATCH  same endpoint, { task, assignee, dueDate }
-    deleteActionItem()            ->  DELETE /api/v1/meetings/:id/action-items/:itemId
-    (new) search box              ->  GET    /api/v1/meetings/search?q=...
-    (new) export menu             ->  GET    /api/v1/meetings/:id/export?format=md|txt|json
-    (new) regenerate summary      ->  POST   /api/v1/meetings/:id/summary { force:true }
-    (new) retry transcription     ->  POST   /api/v1/meetings/:id/transcription/retry
-    (new) login/register          ->  POST   /api/v1/auth/register | /login
-                                      store token, send Authorization: Bearer
+    updateActionItem()            ->  PATCH  same endpoint, { task, assignee, dueDate,
+                                      completed } ('' -> null on the wire)
+    regenerate summary            ->  POST   /api/v1/meetings/:id/summary { force:true }
+                                      -> 202 queued; UI polls GET /meetings/:id
+                                      every 500 ms (<=30 s) for summaryStatus
+                                      completed with newer summaryGeneratedAt or
+                                      failed, refreshing summary + AI action items
+    dashboard / notes / action items / settings data
+                                  ->  derived from GET /meetings + GET /auth/me
 
-  Recording page (useRecordingSimulation -> real socket), same four states:
+  Not used by the frontend yet:
+    search box                    ->  GET /api/v1/meetings/search?q=... (client-side
+                                      filtering over loaded meetings instead)
+    export menu                   ->  GET /api/v1/meetings/:id/export?format=md|txt|json
+                                      (client builds a text/JSON download instead)
+    retry transcription           ->  POST /api/v1/meetings/:id/transcription/retry
+
+  Response shape note: controllers return the frontend's Meeting shape
+  (id/seconds/ISO dates/nested items). Repository list()/search() now map
+  lean() documents through toWire() so every meeting carries `id` (hex string)
+  and no `_id`/`__v`; the frontend normalizer also tolerates a raw `_id`.
+
+  FUTURE TARGET - real recording over Socket.IO (not wired in the UI yet;
+  RecordingPage currently uses useRecordingSimulation + POST /meetings):
 
     idle       connect io(url, { auth: { token } })
                emit meeting:join { meetingId }        -> ack
@@ -747,11 +781,9 @@ the same events the frontend already consumes.
                  (the recording is kept server-side through the storage adapter;
                   POST /transcription/retry re-runs it)
 
-  Because controllers return the SAME shape the frontend types expect
-  (id/seconds/ISO dates/nested items) and the socket events carry the same
-  transcript line shape ({id, speaker, timestamp, text}), swapping the hook
-  bodies for API calls requires no changes to pages
-  (see Frontend/ARCHITECTURE.txt s.11).
+  The shared shapes ({id, speaker, timestamp, text} transcript lines, nested
+  action items, id-string meetings) mean the Socket.IO target can be wired
+  without changing page components (see Frontend/ARCHITECTURE.txt s.11).
 
 
 ================================================================================
@@ -760,11 +792,13 @@ the same events the frontend already consumes.
   All six backend phases are implemented. The remaining work is integration and
   operations, not missing features:
 
-  - Frontend wiring: useMeetings() still reads localStorage. The API shapes
-    already match Frontend/src/types/index.ts, so section 13 lists the exact
-    mapping; the recording page still uses the simulation instead of the
-    socket. This is intentionally left per phase so each layer is verified on
-    its own.
+  - Frontend follow-ups: the core REST wiring is done (auth, meetings/action
+    items CRUD, summary regenerate + polling). Still pending: wiring the
+    recording page to the Socket.IO/STT/worker pipeline instead of the
+    client-side simulation, using GET /meetings/search and the export endpoints
+    from the UI (it filters/downloads locally today), and the Settings panels
+    that need new backend endpoints (profile update, avatar, workspace,
+    billing, account deletion).
   - CI: a job that runs `npm test` on push (and optionally `npm run load`
     against a staging instance).
   - Log shipping: the logger writes structured JSON to stdout; a production
