@@ -1,44 +1,38 @@
-import { useState } from 'react'
 import { Camera, UserRound } from 'lucide-react'
 import { SectionCard } from './Section'
 import { Avatar } from '../ui/Avatar'
 import { Button } from '../ui/Button'
-import { Input, Label, Select } from '../ui/Field'
-import { DEMO_USER } from '../../data/meetings'
+import { Input, Label } from '../ui/Field'
+import { useAuth } from '../../hooks/useAuth'
 import { useToast } from '../../hooks/useToast'
-
-const TIMEZONES = [
-  'America/Los_Angeles',
-  'America/Denver',
-  'America/Chicago',
-  'America/New_York',
-  'Europe/London',
-  'Europe/Berlin',
-  'Asia/Singapore',
-  'Asia/Tokyo',
-]
+import { formatDate } from '../../utils/format'
 
 export function ProfileSection() {
+  const { user } = useAuth()
   const { toast } = useToast()
-  const [name, setName] = useState(DEMO_USER.name)
-  const [email, setEmail] = useState(DEMO_USER.email)
-  const [jobTitle, setJobTitle] = useState('Head of Product')
-  const [timezone, setTimezone] = useState(DEMO_USER.timezone)
+  const name = user?.name ?? ''
+  const email = user?.email ?? ''
+  const roleLabel = user?.role === 'admin' ? 'Admin' : 'Member'
 
   return (
     <SectionCard
       icon={UserRound}
       title="Profile"
-      description="How you appear to teammates across Meetly."
+      description="The account details stored on the Meetly backend."
       footer={
         <>
           <span className="font-mono text-[9px] uppercase tracking-[0.08em] text-ink-faint">
-            Member since March 2024
+            {user?.createdAt ? `Member since ${formatDate(user.createdAt)}` : 'Signed in'}
           </span>
           <Button
             size="sm"
-            onClick={() => toast('Profile updated.')}
-            disabled={!name.trim() || !email.trim()}
+            variant="secondary"
+            onClick={() =>
+              toast(
+                'Profile editing is not exposed by the Meetly backend yet. Your details come from registration.',
+                'info',
+              )
+            }
           >
             Save changes
           </Button>
@@ -46,25 +40,20 @@ export function ProfileSection() {
       }
     >
       <div className="flex flex-wrap items-center gap-4 border-b border-line/70 px-5 py-5 sm:px-6">
-        <Avatar name={name || 'Alex Morgan'} size="xl" />
+        <Avatar name={name || 'Your account'} size="xl" />
         <div className="min-w-0 flex-1">
           <p className="text-[14px] font-medium text-ink">{name || 'Your name'}</p>
-          <p className="text-[11.5px] text-ink-muted">{jobTitle}</p>
+          <p className="text-[11.5px] text-ink-muted">{email}</p>
           <div className="mt-2.5 flex flex-wrap gap-2">
             <Button
               variant="secondary"
               size="sm"
-              onClick={() => toast('Photo uploads are disabled in this demo.', 'info')}
+              onClick={() =>
+                toast('Photo uploads are not supported by the Meetly backend yet.', 'info')
+              }
             >
               <Camera className="h-3.5 w-3.5" />
               Upload photo
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => toast('Profile photo removed.', 'info')}
-            >
-              Remove
             </Button>
           </div>
         </div>
@@ -75,51 +64,30 @@ export function ProfileSection() {
           <Label htmlFor="profile-name" className="mb-1.5">
             Full name
           </Label>
-          <Input
-            id="profile-name"
-            value={name}
-            onChange={(event) => setName(event.target.value)}
-            placeholder="Your name"
-          />
+          <Input id="profile-name" value={name} readOnly disabled />
         </div>
         <div>
           <Label htmlFor="profile-email" className="mb-1.5">
             Email
           </Label>
-          <Input
-            id="profile-email"
-            type="email"
-            value={email}
-            onChange={(event) => setEmail(event.target.value)}
-            placeholder="you@company.com"
-          />
+          <Input id="profile-email" type="email" value={email} readOnly disabled />
         </div>
         <div>
-          <Label htmlFor="profile-title" className="mb-1.5">
-            Job title
+          <Label htmlFor="profile-role" className="mb-1.5">
+            Role
           </Label>
-          <Input
-            id="profile-title"
-            value={jobTitle}
-            onChange={(event) => setJobTitle(event.target.value)}
-            placeholder="Your role"
-          />
+          <Input id="profile-role" value={roleLabel} readOnly disabled />
         </div>
         <div>
-          <Label htmlFor="profile-timezone" className="mb-1.5">
-            Timezone
+          <Label htmlFor="profile-created" className="mb-1.5">
+            Account created
           </Label>
-          <Select
-            id="profile-timezone"
-            value={timezone}
-            onChange={(event) => setTimezone(event.target.value)}
-          >
-            {TIMEZONES.map((zone) => (
-              <option key={zone} value={zone}>
-                {zone.replace('_', ' ')}
-              </option>
-            ))}
-          </Select>
+          <Input
+            id="profile-created"
+            value={user?.createdAt ? formatDate(user.createdAt) : '—'}
+            readOnly
+            disabled
+          />
         </div>
       </div>
     </SectionCard>
