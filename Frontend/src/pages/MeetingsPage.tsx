@@ -16,7 +16,7 @@ import { formatDate } from '../utils/format'
 const PAGE_SIZE = 6
 
 export function MeetingsPage() {
-  const { meetings, deleteMeeting } = useMeetings()
+  const { meetings, deleteMeeting, loading } = useMeetings()
   const { toast } = useToast()
 
   const [query, setQuery] = useState('')
@@ -24,13 +24,8 @@ export function MeetingsPage() {
   const [durationFilter, setDurationFilter] = useState<DurationFilter>('all')
   const [sort, setSort] = useState<SortOrder>('newest')
   const [page, setPage] = useState(1)
-  const [loading, setLoading] = useState(true)
   const [deleteTarget, setDeleteTarget] = useState<Meeting | null>(null)
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => setLoading(false), 450)
-    return () => window.clearTimeout(timer)
-  }, [])
+  const [deleting, setDeleting] = useState(false)
 
   useEffect(() => {
     setPage(1)
@@ -89,9 +84,12 @@ export function MeetingsPage() {
     setSort('newest')
   }
 
-  const confirmDelete = () => {
-    if (!deleteTarget) return
-    deleteMeeting(deleteTarget.id)
+  const confirmDelete = async () => {
+    if (!deleteTarget || deleting) return
+    setDeleting(true)
+    const ok = await deleteMeeting(deleteTarget.id)
+    setDeleting(false)
+    if (!ok) return
     toast(`“${deleteTarget.title}” was deleted.`)
     setDeleteTarget(null)
   }
@@ -143,16 +141,18 @@ export function MeetingsPage() {
 
       <Modal
         open={Boolean(deleteTarget)}
-        onClose={() => setDeleteTarget(null)}
+        onClose={() => {
+          if (!deleting) setDeleteTarget(null)
+        }}
         title="Delete this meeting?"
         description="The recording, transcript, summary, and action items will be permanently removed."
         footer={
           <>
-            <Button variant="secondary" onClick={() => setDeleteTarget(null)}>
+            <Button variant="secondary" onClick={() => setDeleteTarget(null)} disabled={deleting}>
               Cancel
             </Button>
-            <Button variant="danger" onClick={confirmDelete}>
-              Delete meeting
+            <Button variant="danger" onClick={() => void confirmDelete()} disabled={deleting}>
+              {deleting ? 'Deleting…' : 'Delete meeting'}
             </Button>
           </>
         }
