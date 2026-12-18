@@ -8,7 +8,9 @@ import { useMeetings } from '../../hooks/useMeetings'
 import { useToast } from '../../hooks/useToast'
 
 function toDateInputValue(iso: string): string {
+  if (!iso) return ''
   const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return ''
   const month = `${date.getMonth() + 1}`.padStart(2, '0')
   const day = `${date.getDate()}`.padStart(2, '0')
   return `${date.getFullYear()}-${month}-${day}`
@@ -27,9 +29,10 @@ export function EditActionItemModal({ item, onClose }: EditActionItemModalProps)
   const { updateActionItem } = useMeetings()
   const { toast } = useToast()
   const [task, setTask] = useState('')
-  const [assignee, setAssignee] = useState(TEAM_MEMBERS[0])
+  const [assignee, setAssignee] = useState('')
   const [dueDate, setDueDate] = useState('')
   const [completed, setCompleted] = useState(false)
+  const [saving, setSaving] = useState(false)
 
   useEffect(() => {
     if (!item) return
@@ -37,16 +40,26 @@ export function EditActionItemModal({ item, onClose }: EditActionItemModalProps)
     setAssignee(item.assignee)
     setDueDate(toDateInputValue(item.dueDate))
     setCompleted(item.completed)
+    setSaving(false)
   }, [item])
 
-  const save = () => {
-    if (!item || !task.trim() || !dueDate) return
-    updateActionItem(item.meetingId, item.id, {
+  // A backend action item can carry an assignee that is not in the local list
+  // (for example an AI-generated owner). Keep it selectable so opening the
+  // editor never silently swaps the owner for the first team member.
+  const assigneeOptions =
+    assignee && !TEAM_MEMBERS.includes(assignee) ? [assignee, ...TEAM_MEMBERS] : TEAM_MEMBERS
+
+  const save = async () => {
+    if (!item || saving || !task.trim()) return
+    setSaving(true)
+    const saved = await updateActionItem(item.meetingId, item.id, {
       task: task.trim(),
       assignee,
-      dueDate: fromDateInputValue(dueDate),
+      dueDate: dueDate ? fromDateInputValue(dueDate) : '',
       completed,
     })
+    setSaving(false)
+    if (!saved) return
     toast('Action item updated.')
     onClose()
   }
@@ -54,16 +67,16 @@ export function EditActionItemModal({ item, onClose }: EditActionItemModalProps)
   return (
     <Modal
       open={Boolean(item)}
-      onClose={onClose}
+      onClose={saving ? () => undefined : onClose}
       title="Edit action item"
       description={item ? `From “${item.meetingTitle}”` : undefined}
       footer={
         <>
-          <Button variant="secondary" onClick={onClose}>
+          <Button variant="secondary" onClick={onClose} disabled={saving}>
             Cancel
           </Button>
-          <Button onClick={save} disabled={!task.trim() || !dueDate}>
-            Save changes
+          <Button onClick={() => void save()} disabled={saving || !task.trim()}>
+            {saving ? 'Saving…' : 'Save changes'}
           </Button>
         </>
       }
@@ -80,6 +93,7 @@ export function EditActionItemModal({ item, onClose }: EditActionItemModalProps)
             maxLength={180}
             placeholder="Describe the follow-up"
             className="min-h-[80px]"
+            disabled={saving}
           />
         </div>
 
@@ -92,8 +106,10 @@ export function EditActionItemModal({ item, onClose }: EditActionItemModalProps)
               id="action-assignee"
               value={assignee}
               onChange={(event) => setAssignee(event.target.value)}
+              disabled={saving}
             >
-              {TEAM_MEMBERS.map((member) => (
+              <option value="">Unassigned</option>
+              {assigneeOptions.map((member) => (
                 <option key={member} value={member}>
                   {member}
                 </option>
@@ -109,6 +125,7 @@ export function EditActionItemModal({ item, onClose }: EditActionItemModalProps)
               type="date"
               value={dueDate}
               onChange={(event) => setDueDate(event.target.value)}
+              disabled={saving}
             />
           </div>
         </div>
@@ -120,7 +137,12 @@ export function EditActionItemModal({ item, onClose }: EditActionItemModalProps)
               Mark this follow-up as done. You can undo it at any time.
             </p>
           </div>
-          <Switch checked={completed} onChange={setCompleted} label="Mark as completed" />
+          <Switch
+            checked={completed}
+            onChange={setCompleted}
+            disabled={saving}
+            label="Mark as completed"
+          />
         </div>
       </div>
     </Modal>
