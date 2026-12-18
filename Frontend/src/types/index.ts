@@ -1,6 +1,19 @@
 export type MeetingStatus = 'completed' | 'processing'
 
+export type SummaryStatus = 'pending' | 'completed' | 'failed' | null
+
 export type RecordingState = 'idle' | 'recording' | 'paused' | 'processing'
+
+export interface AuthUser {
+  id: string
+  name: string
+  email: string
+  role: 'user' | 'admin'
+  avatar: string | null
+  isActive: boolean
+  createdAt: string
+  updatedAt: string
+}
 
 export interface Participant {
   id: string
@@ -20,10 +33,13 @@ export interface TranscriptLine {
 export interface ActionItem {
   id: string
   task: string
+  /** Empty string when no assignee is set. */
   assignee: string
-  /** ISO date string. */
+  /** ISO date string, or an empty string when no due date is set. */
   dueDate: string
   completed: boolean
+  /** Whether the item was written by the AI summary pipeline or added by the user. */
+  source?: 'manual' | 'ai'
 }
 
 export interface Meeting {
@@ -41,6 +57,10 @@ export interface Meeting {
   actionItems: ActionItem[]
   notes: string
   transcript: TranscriptLine[]
+  /** Backend-only summary bookkeeping exposed by the API. */
+  summaryStatus?: SummaryStatus
+  summaryProvider?: string | null
+  summaryGeneratedAt?: string | null
 }
 
 export interface ActionItemWithMeeting extends ActionItem {
