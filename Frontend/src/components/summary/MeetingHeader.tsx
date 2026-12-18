@@ -28,15 +28,21 @@ export function MeetingHeader({ meeting }: { meeting: Meeting }) {
     setTitleDraft(meeting.title)
   }, [meeting.id, meeting.title])
 
-  const commitTitle = () => {
+  const commitTitle = async () => {
     const nextTitle = titleDraft.trim()
     if (!nextTitle) {
       setTitleDraft(meeting.title)
       return
     }
-    if (nextTitle !== meeting.title) {
-      updateMeeting(meeting.id, { title: nextTitle })
+    if (nextTitle === meeting.title) {
+      if (titleDraft !== meeting.title) setTitleDraft(meeting.title)
+      return
+    }
+    const saved = await updateMeeting(meeting.id, { title: nextTitle })
+    if (saved) {
       toast('Meeting title updated.')
+    } else {
+      setTitleDraft(meeting.title)
     }
   }
 
@@ -67,7 +73,7 @@ export function MeetingHeader({ meeting }: { meeting: Meeting }) {
             <input
               value={titleDraft}
               onChange={(event) => setTitleDraft(event.target.value)}
-              onBlur={commitTitle}
+              onBlur={() => void commitTitle()}
               onKeyDown={(event) => {
                 if (event.key === 'Enter') event.currentTarget.blur()
                 if (event.key === 'Escape') {

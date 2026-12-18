@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Check, Save } from 'lucide-react'
+import { Check, Loader2, Save } from 'lucide-react'
 import type { Meeting } from '../../types'
 import { Card, CardHeader } from '../ui/Card'
 import { Button } from '../ui/Button'
@@ -11,6 +11,7 @@ export function NotesEditor({ meeting }: { meeting: Meeting }) {
   const { updateMeeting } = useMeetings()
   const { toast } = useToast()
   const [draft, setDraft] = useState(meeting.notes)
+  const [saving, setSaving] = useState(false)
 
   useEffect(() => {
     setDraft(meeting.notes)
@@ -18,9 +19,12 @@ export function NotesEditor({ meeting }: { meeting: Meeting }) {
 
   const dirty = draft !== meeting.notes
 
-  const save = () => {
-    updateMeeting(meeting.id, { notes: draft })
-    toast('Notes saved.')
+  const save = async () => {
+    if (saving || !dirty) return
+    setSaving(true)
+    const saved = await updateMeeting(meeting.id, { notes: draft })
+    setSaving(false)
+    if (saved) toast('Notes saved.')
   }
 
   return (
@@ -29,9 +33,20 @@ export function NotesEditor({ meeting }: { meeting: Meeting }) {
         title="Your notes"
         description="Private to you. Added to the meeting record for future reference."
         action={
-          <Button variant={dirty ? 'primary' : 'secondary'} size="sm" onClick={save} disabled={!dirty}>
-            {dirty ? <Save className="h-3.5 w-3.5" /> : <Check className="h-3.5 w-3.5" />}
-            {dirty ? 'Save notes' : 'Saved'}
+          <Button
+            variant={dirty ? 'primary' : 'secondary'}
+            size="sm"
+            onClick={() => void save()}
+            disabled={!dirty || saving}
+          >
+            {saving ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : dirty ? (
+              <Save className="h-3.5 w-3.5" />
+            ) : (
+              <Check className="h-3.5 w-3.5" />
+            )}
+            {saving ? 'Saving…' : dirty ? 'Save notes' : 'Saved'}
           </Button>
         }
       />
@@ -52,8 +67,8 @@ export function NotesEditor({ meeting }: { meeting: Meeting }) {
             dirty ? 'font-medium text-accent' : 'text-ink-faint',
           )}
         >
-          {dirty ? <span className="h-1.5 w-1.5 rounded-full bg-accent" /> : null}
-          {dirty ? 'Unsaved changes' : 'All changes saved'}
+          {saving || dirty ? <span className="h-1.5 w-1.5 rounded-full bg-accent" /> : null}
+          {saving ? 'Saving…' : dirty ? 'Unsaved changes' : 'All changes saved'}
         </span>
       </div>
     </Card>
