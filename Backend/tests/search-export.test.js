@@ -40,6 +40,9 @@ describe('GET /meetings/search', () => {
     expect(res.body.data[0].title).toBe('Q1 roadmap planning');
     expect(res.body.meta).toMatchObject({ query: 'roadmap', total: 1 });
     expect(res.body.meta.mode).toMatch(/text|regex/);
+    // search results must carry `id` (not `_id`) so clients can open the meeting.
+    expect(res.body.data[0].id).toMatch(/^[a-f0-9]{24}$/);
+    expect(res.body.data[0]._id).toBeUndefined();
   });
 
   test('returns an empty page for a term with no matches', async () => {

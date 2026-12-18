@@ -20,6 +20,17 @@ const SORTS = {
 /** Guard against CastErrors leaking 500s for malformed ObjectIds. */
 const isValidId = (id) => mongoose.isValidObjectId(id);
 
+/**
+ * Flatten a lean() document to the wire shape (`id` string, no `_id`/`__v`).
+ * `lean()` skips the schema's `toJSON` transform, so without this list and
+ * search results would return `_id` only and break clients that address
+ * meetings by `id` (including the frontend's normalizer).
+ */
+function toWire(doc) {
+  const { _id, __v, ...rest } = doc;
+  return { ...rest, id: String(_id) };
+}
+
 async function create(payload) {
   return Meeting.create(payload);
 }
@@ -52,7 +63,7 @@ async function list(ownerId, { filter = {}, page = 1, limit = 10, sort = 'newest
     Meeting.countDocuments(query),
   ]);
 
-  return { docs, total };
+  return { docs: docs.map(toWire), total };
 }
 
 /**
@@ -75,7 +86,7 @@ async function search(ownerId, { query, page = 1, limit = 10 } = {}) {
         .lean(),
       Meeting.countDocuments(textFilter),
     ]);
-    return { docs, total, mode: 'text' };
+    return { docs: docs.map(toWire), total, mode: 'text' };
   } catch (err) {
     const missingIndex = err?.code === 27 || /text index/i.test(err?.message || '');
     if (!missingIndex) throw err;
@@ -95,7 +106,7 @@ async function search(ownerId, { query, page = 1, limit = 10 } = {}) {
         .lean(),
       Meeting.countDocuments(fallbackFilter),
     ]);
-    return { docs, total, mode: 'regex' };
+    return { docs: docs.map(toWire), total, mode: 'regex' };
   }
 }
 

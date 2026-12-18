@@ -84,6 +84,13 @@ describe('GET /api/v1/meetings', () => {
     expect(res.body.data).toHaveLength(2);
     expect(res.body.meta).toMatchObject({ page: 1, limit: 2, total: 3, totalPages: 2, hasMore: true });
     expect(res.body.data[0].title).toBe('Meeting 3'); // newest first
+    // list items must use the same wire shape as single-meeting reads:
+    // `id` as a hex string, never Mongo's `_id`/`__v`.
+    for (const item of res.body.data) {
+      expect(item.id).toMatch(/^[a-f0-9]{24}$/);
+      expect(item._id).toBeUndefined();
+      expect(item.__v).toBeUndefined();
+    }
   });
 
   test('sort=oldest reverses the order', async () => {
