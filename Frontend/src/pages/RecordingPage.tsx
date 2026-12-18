@@ -49,7 +49,7 @@ export function RecordingPage() {
   const [microphone, setMicrophone] = useState(MICROPHONES[0].id)
   const createdRef = useRef(false)
 
-  const { state, elapsed, lines, stepIndex, start, pause, resume, stop } =
+  const { state, elapsed, lines, stepIndex, start, pause, resume, stop, reset } =
     useRecordingSimulation()
 
   useEffect(() => {
@@ -57,15 +57,31 @@ export function RecordingPage() {
       return
     }
     createdRef.current = true
+    let cancelled = false
     const meeting = buildMeetingFromRecording({
       title: title.trim() || 'Untitled meeting',
       duration: Math.max(elapsed, 1),
       lines,
     })
-    addMeeting(meeting)
-    toast('Meeting processed — your summary is ready.')
-    navigate(`/meetings/${meeting.id}`)
-  }, [state, stepIndex, title, elapsed, lines, addMeeting, toast, navigate])
+
+    const save = async () => {
+      const saved = await addMeeting(meeting)
+      if (cancelled) return
+      if (!saved) {
+        // The provider already surfaced the API error; hand the recorder back to the user.
+        createdRef.current = false
+        reset()
+        return
+      }
+      toast('Meeting processed — your summary is ready.')
+      navigate(`/meetings/${saved.id}`)
+    }
+    void save()
+
+    return () => {
+      cancelled = true
+    }
+  }, [state, stepIndex, title, elapsed, lines, addMeeting, toast, navigate, reset])
 
   if (state === 'processing') {
     return (
@@ -250,7 +266,8 @@ export function RecordingPage() {
 
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-card border border-dashed border-line-strong bg-surface/50 px-4 py-3">
             <p className="text-[11px] leading-4 text-ink-muted">
-              Demo mode: recording is simulated, but the transcript and summary are real.
+              Demo mode: audio capture, transcription, and the initial summary are simulated in the
+              browser. Finished meetings, notes, and action items save to your Meetly account.
             </p>
             <LinkButton to="/meetings" variant="ghost" size="sm">
               Meeting history
