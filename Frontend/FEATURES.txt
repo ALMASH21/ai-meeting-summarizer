@@ -5,13 +5,19 @@ Project : Meetly AI (AI Meeting Summarizer) - Frontend
 Location: Mern project/Meetly AI/Frontend
 Stack   : React 19 + TypeScript + Vite + Tailwind CSS + React Router 7
           Lucide Icons + Recharts
-Type    : Premium SaaS dashboard UI, all data mocked / simulated on the client
-Last checked: build passes (tsc + vite), 0 type errors, 0 lint errors
+Type    : SaaS dashboard UI wired to the real Meetly AI backend REST API
+          (recording capture, transcript, processing steps and initial summary
+          are simulated in the browser)
+Last checked: build passes (tsc + vite, 0 type errors); lint passes with
+              advisory warnings only; browser smoke flow against the real
+              backend passed all 20 checks
 
 
 --------------------------------------------------------------------------------
 1. APPLICATION SHELL
 --------------------------------------------------------------------------------
+- Auth gate: unauthenticated visitors see the sign-in / create-account screen;
+  the workspace only mounts for a signed-in user.
 - Responsive layout: fixed sidebar on large screens (lg+), off-canvas drawer on
   small screens opened from a hamburger button in the topbar.
 - Sidebar navigation:
@@ -20,23 +26,23 @@ Last checked: build passes (tsc + vite), 0 type errors, 0 lint errors
     * AI Notes           -> /notes
     * Action Items       -> /action-items
     * Settings (bottom)  -> /settings
-    * Logo at top, user profile block at the bottom.
+    * Logo at top, signed-in user's profile block at the bottom.
 - Active route is highlighted; clicking a link auto-closes the mobile drawer.
 - Topbar: menu button, global search field, notifications bell, "New meeting"
   primary action, user avatar.
 - Route changes close the drawer and scroll the window back to the top.
 - 404 / Not Found page for unmatched routes.
-- Toast notification system (success/info feedback for user actions).
+- Toast notification system (success/info/error feedback for user actions).
 
 
 --------------------------------------------------------------------------------
 2. DASHBOARD PAGE (/)
 --------------------------------------------------------------------------------
-- Dynamic greeting heading ("Good morning/afternoon/evening, Alex") with the
-  current date displayed above it.
+- Dynamic greeting heading ("Good morning/afternoon/evening, <first name>")
+  using the signed-in user from the backend, with the current date above it.
 - Subtitle: "Here's an overview of your meetings."
 - Primary CTA: "Start a Meeting" (navigates to /record) + "View meetings".
-- Four stat cards:
+- Four stat cards, all computed from the meetings loaded from the API:
     * Total meetings   (with "N in the last 7 days" hint)
     * Hours recorded   (aggregated from all meeting durations)
     * Summaries generated (completed meetings)
@@ -44,13 +50,15 @@ Last checked: build passes (tsc + vite), 0 type errors, 0 lint errors
 - Weekly meeting activity chart (Recharts), 8-week series of meetings + hours.
 - Quick-start recording card (shortcut into the recorder).
 - Recent meetings table (latest 5) with link to full list.
-- Upcoming action items panel with working completion checkboxes.
+- Upcoming action items panel with working completion checkboxes (API-backed).
 
 
 --------------------------------------------------------------------------------
 3. RECORDING PAGE (/record)
 --------------------------------------------------------------------------------
-Recording interface with a two-column layout:
+The recording experience itself is simulated client-side (no microphone access,
+no real audio capture); the finished meeting is then persisted through the real
+REST API. Two-column layout:
   Left  -> controls, timer, waveform
   Right -> live transcript panel
 
@@ -64,11 +72,12 @@ Recording interface with a two-column layout:
     * Paused     - amber indicator
     * Processing - brand pulsing indicator
 - Controls: Start recording, Pause, Resume, "Stop & summarize".
-- Participant avatars shown for the current session.
-- Security/privacy reassurance line ("encrypted in transit...").
+- Participant avatars shown for the current session (mock participant list).
+- Privacy reassurance line (local simulation note; the saved meeting goes to
+  the configured backend).
 
 Live transcript panel:
-- Speaker labels, timestamps and streaming text lines.
+- Speaker labels, timestamps and streaming mock text lines.
 - Lines are appended automatically every 5 seconds of "recording".
 - Auto-scroll toggle (scrolls to newest line when enabled).
 - Search within the transcript.
@@ -81,104 +90,170 @@ Processing screen (after Stop):
     3. Analyzing meeting
     4. Creating AI summary
 - Progress indicator advancing through the steps.
-- On completion, a new meeting is created from the recording and the user is
-  sent to its summary page.
+- On completion, the simulated meeting (with transcript, notes and starter
+  action items) is saved to the backend via POST /meetings + action-item
+  requests and the user is sent to its summary page; on failure the recorder is
+  reset and an error toast is shown. The starter summary is the simulated text
+  and is labelled "Initial summary" until Regenerate runs the backend pipeline.
 
 
 --------------------------------------------------------------------------------
 4. MEETING SUMMARY PAGE (/meetings/:id)
 --------------------------------------------------------------------------------
-- Meeting header: back link, editable title (pencil -> inline edit + save),
-  date, duration, participant avatars with count.
-- Actions: Download (exports the meeting as a plain-text file) and Share
-  (opens a share modal with a copyable link).
+- Meeting header: back link, editable title (pencil -> inline edit + save via
+  PATCH /meetings/:id), date, duration, participant avatars with count.
+- Actions: Download (exports the meeting as a plain-text file client-side) and
+  Share (opens a share modal with a copyable link).
+- Loading state while the meeting is not yet available from the API, and a
+  "Meeting not found" empty state for bad/unknown/deleted ids.
 - Sections:
-    * AI Summary        - generated paragraph, "Generated" badge, Regenerate
-                          button with loading state, segment/point/decision
-                          counters.
+    * AI Summary        - server summary paragraph, status badge and Regenerate
+                          button:
+                            - "Initial summary" (neutral) when summaryStatus is
+                              null (text produced by the simulated recorder)
+                            - "Generating" (warning) while pending
+                            - "Generated" (brand) when completed
+                            - "Generation failed" (danger) on failure
+                          Regenerate calls POST /meetings/:id/summary
+                          { force: true } (202), disables the button while
+                          running, then polls GET /meetings/:id every 500 ms (up
+                          to 30 s) until summaryGeneratedAt advances or the
+                          status fails; refreshed summary and AI action items
+                          come back from the server. Segment/point/decision
+                          counters are shown. Disabled when transcript is empty.
     * Key discussion points - bulleted list.
     * Decisions made        - checkmarked list.
     * Action items          - cards with task, assignee avatar, due date and a
-                              working completion checkbox; empty state when
-                              there are none; "Manage all" link to /action-items.
-- Notes editor: editable free-text notes saved back to the meeting.
+                              working completion checkbox (PATCH); empty state
+                              when there are none; "Manage all" link to
+                              /action-items.
+- Notes editor: editable free-text notes saved back to the meeting via
+  PATCH /meetings/:id (draft stays on screen if the save fails).
 - Full transcript section: speaker + timestamp + text, search with highlighted
   matches, click-a-timestamp to jump to that moment, copy controls.
-- "Meeting not found" empty state for bad/unknown ids.
 
 
 --------------------------------------------------------------------------------
 5. MEETINGS PAGE (/meetings)
 --------------------------------------------------------------------------------
-- Search meetings (matches title, summary, participant names, key points).
+- Lists meetings loaded from the backend (reloaded on sign-in and after
+  reload); no seed or demo meetings.
+- Search meetings (client-side over loaded meetings: title, summary, participant
+  names, key points; the backend /meetings/search endpoint is not used).
 - Filter by date: all / last 7 / 30 / 90 days.
 - Filter by duration: all / short (<30 min) / medium (30-60 min) / long (>60 min).
-- Sort: newest first / oldest first.
+- Sort: newest first / oldest first (client-side).
 - Reset/clear-filters action (only shown when a filter is active).
 - Pagination (6 rows per page) with page numbers and result count.
 - Table columns: title, date, duration, status badge, summary preview, actions.
-- Skeleton loading state on first render (simulated fetch delay).
-- Delete confirmation modal; deletion removes the meeting and shows a toast.
+- Skeleton loading rows while the first API fetch is in flight; a load-error
+  banner with Retry is shown by the layout if fetching fails.
+- Delete confirmation modal calls DELETE /meetings/:id; the confirm button is
+  disabled while the request is in flight, the meeting disappears and a success
+  toast appears only when the server accepts it. On failure an error toast is
+  shown and the meeting remains.
 - Empty state with a "clear filters" escape hatch when filters return nothing.
 
 
 --------------------------------------------------------------------------------
 6. AI NOTES PAGE (/notes)
 --------------------------------------------------------------------------------
-- Aggregated view across all meetings.
-- Search/filter notes content.
-- Navigate into a meeting's summary.
-- Empty state when no notes exist.
+- Aggregated view across completed meetings loaded from the backend.
+- Search/filter notes content client-side (title, summary, key points).
+- Navigate into a meeting's summary (where notes are edited and persisted via
+  PATCH /meetings/:id).
+- Empty state when no notes exist (with CTA to record a meeting).
 
 
 --------------------------------------------------------------------------------
 7. ACTION ITEMS PAGE (/action-items)
 --------------------------------------------------------------------------------
+- Aggregated from action items nested in the meetings loaded from the API.
 - Tabs: All / Pending / Completed / Overdue, each with a live count.
 - Filter by meeting (dropdown, only meetings that have items).
 - Filter by assignee (dropdown, derived from data).
 - Search by task text or meeting title.
 - Sort by due date ascending / descending.
-- Each row: checkbox to toggle completion (works instantly), task text, assignee
-  avatar, meeting reference, due-date label with overdue highlighting.
-- Edit modal: change task, assignee, due date; save updates state and toasts.
+- Each row: checkbox to toggle completion (optimistic PATCH, rolls back with an
+  error toast on failure), task text, assignee avatar, meeting reference,
+  due-date label with overdue highlighting.
+- Edit control is always visible (not hover-only) so it is reachable by
+  keyboard, screen readers and touch devices.
+- Edit modal: change task, assignee, due date and completed status; saving
+  calls PATCH /meetings/:id/action-items/:itemId, waits for the server, closes
+  only on success, and shows the backend error while keeping the draft on
+  failure. Clearing assignee/due date sends null to the API and renders
+  "Unassigned" / "No due date" (never overdue) after reload.
 - Distinct empty states per tab.
 
 
 --------------------------------------------------------------------------------
 8. SETTINGS PAGE (/settings)
 --------------------------------------------------------------------------------
-Section switcher (no full page reload) with five panels:
-- Profile        - name, email, role, avatar, save action.
+Section switcher (no full page reload) with five panels. Only the Profile and
+Account panels read real backend data; the Recording, Microphone and AI
+preference panels are local UI state only and are not persisted.
+- Profile        - shows the signed-in user's real name, email, role and
+                   "Member since" date from GET /auth/me. Inputs are read-only
+                   because the backend has no profile-update or avatar-upload
+                   endpoint; "Save changes" and "Upload photo" show honest info
+                   toasts instead of faking success.
 - Recording      - default meeting name, auto-record, default duration,
-                   retention/quality toggles.
+                   retention/quality toggles (local state; Save shows a toast,
+                   nothing is sent to the backend).
 - Microphone     - device picker, input volume slider, "Test microphone"
-                   (simulated level meter), noise suppression toggle.
+                   (simulated level meter), noise suppression toggles (local
+                   state; Save shows a toast, nothing is sent to the backend).
 - AI preferences - summary length, tone, language, which sections to generate,
-                   action-item extraction toggle.
-- Account        - password, connected calendar, notifications, danger zone
-                   (delete account confirmation).
+                   action-item extraction toggle (local state; not sent to the
+                   backend).
+- Account        - real name/email/role badge, computed count and hours of
+                   meetings saved on the backend, workspace name derived from
+                   the account's first name (read-only; Save explains there is
+                   no workspace endpoint), Plan & billing info toast (no plans
+                   or billing in the backend), Export workspace data downloads
+                   a JSON file containing the user and all loaded meetings,
+                   Sign out clears the stored JWT, and Delete account opens a
+                   modal whose confirm button is disabled with an explanation
+                   (the backend has no account-deletion endpoint).
 Each section is built from reusable "SectionCard" + "SettingRow" primitives and
-has its own save button with toast feedback.
+has its own save button with toast feedback where applicable.
 
 
 --------------------------------------------------------------------------------
 9. CROSS-CUTTING / FUNCTIONAL BEHAVIOURS
 --------------------------------------------------------------------------------
-- All sidebar and in-page navigation works (7 routes + 404).
-- State is persisted to localStorage under the key "meetly.meetings.v1"; the
-  app falls back to seed data if storage is empty, corrupted or unavailable.
+- All sidebar and in-page navigation works (8 routes + 404) behind the auth
+  gate.
+- Authentication: the JWT is stored in localStorage under "meetly.token.v1"
+  (the only localStorage use in the app). On boot the session is restored via
+  GET /auth/me; an invalid stored token is cleared. A 401 on any token-bearing
+  request clears the token and returns the app to the auth screen (the browser
+  keeps its current route); a wrong password on sign-in stays inline on the
+  form. Sign out clears the token client-side.
+- Meetings and action items come from the real backend REST API
+  (VITE_API_BASE_URL, default http://localhost:5000/api/v1) through
+  src/lib/api.ts; backend null assignee/due date values are normalized to ''
+  and rendered as "Unassigned" / "No due date".
+- Mutations are optimistic with rollback: action item toggles/edits/deletes,
+  meeting title/notes updates and meeting deletion update the UI immediately,
+  replace with the server copy on success, and restore the previous state plus
+  an error toast if the API rejects the change.
 - Action item checkboxes work everywhere (dashboard, summary, action items).
-- Search and filtering work against mock data on meetings and action items.
+- Search and filtering work client-side over the API-loaded meetings and action
+  items.
 - Modals: delete meeting, share meeting, edit action item, confirm account
   deletion.
-- Loading states: skeleton tables, spinner buttons, processing steps.
-- Empty states: meetings, notes, action items (per tab), transcript, summary.
-- Download export builds a formatted plain-text file (summary, decisions,
-  action items, notes, full transcript) and triggers a browser download.
+- Loading states: skeleton tables (first API load), spinner/disabled buttons
+  during requests and regenerating summary, recording processing steps.
+- Load-error banner with Retry when the initial meetings fetch fails; empty
+  states for meetings, notes, action items (per tab), transcript, summary.
+- Download meeting export builds a formatted plain-text file (summary,
+  decisions, action items, notes, full transcript) and triggers a browser
+  download; workspace export downloads JSON.
 - Clipboard copy with a fallback path for browsers without the async API.
-- Realistic mock data: 20+ seeded meetings with participants, transcripts,
-  key points, decisions, action items and notes; demo user "Alex Morgan".
+- No seed/demo data and no demo user: what you see is the signed-in account's
+  data from the backend.
 
 
 --------------------------------------------------------------------------------
@@ -194,32 +269,55 @@ has its own save button with toast feedback.
   Skeleton, HighlightedText.
 - Subtle animations: fade-in, fade-in-up, scale-in, pulse-ring, shimmer.
 - Responsive from mobile (single column, drawer nav) to wide desktop
-  (max-width 1240px content, 4-up stat grid).
+  (max-width 1320px content column, 4-up stat grid).
+- Accessible interactive controls: action item edit buttons are always visible
+  and labelled, forms use labels, dialogs expose names and trap/close on
+  Escape.
 
 
 --------------------------------------------------------------------------------
 11. PROJECT STRUCTURE (what lives where)
 --------------------------------------------------------------------------------
   src/
-    pages/         8 route-level screens
-    components/    layout, ui, dashboard, meetings, recording, summary,
+    App.tsx         auth gate + router + provider stack
+    lib/api.ts      REST client: base URL, token storage, envelope/error
+                    handling, normalizers, typed endpoint groups
+    pages/          9 route/gate screens (Auth, Dashboard, Recording, Summary,
+                    Meetings, Notes, ActionItems, Settings, NotFound)
+    components/     layout, ui, dashboard, meetings, recording, summary,
                     actions, settings (7 groups, ~35 components)
-    layouts/       AppLayout (sidebar + topbar + routed outlet)
-    hooks/         useMeetings (global state), useRecordingSimulation,
-                   useToast
-    data/          seed meetings, recording mock data, team members
-    types/         shared TypeScript models
-    utils/         format, export, activity chart, new-meeting builder, cn
+    layouts/        AppLayout (sidebar + topbar + routed outlet + error banner)
+    hooks/          useAuth (session), useMeetings (API-backed store),
+                    useRecordingSimulation, useToast
+    data/           recording mock data, team members
+    types/          shared TypeScript models
+    utils/          format, export, activity chart, new-meeting builder, cn
 
 
 --------------------------------------------------------------------------------
 12. KNOWN LIMITS / TODO
 --------------------------------------------------------------------------------
-- No backend: all data is mock and lives in the browser only.
-- Recording is simulated (no microphone access, no real audio capture).
-- Lint reports 14 React warnings (setState-in-effect, Date called in render,
-  fast-refresh exports) - warnings only, none block the build.
-- Bundle is a single 1.1 MB chunk (Recharts); route-level code splitting is
+- Recording is simulated: no microphone access, no real audio capture, no real
+  transcription. The live transcript, processing steps and initial summary are
+  generated in the browser and then saved through the API. The backend's
+  Socket.IO / STT / worker pipeline exists but is not called by this UI yet.
+- The summary shown immediately after a simulated recording is the simulated
+  initial text until the user presses Regenerate (which uses the backend
+  summariser; the dev backend defaults to a stub provider unless OpenAI is
+  configured in Backend/.env).
+- No backend endpoints exist for profile updates, avatar upload, workspace
+  rename, plans/billing, or account deletion; the Settings UI shows honest
+  toasts or disabled controls instead of faking them.
+- Settings preference panels (Recording, Microphone, AI preferences) are local
+  component state only and reset on reload.
+- Search and filters run client-side over all meetings loaded at sign-in
+  (paginated fetch, limit=100 per page); the backend /meetings/search and export
+  endpoints are not used yet.
+- Auth is a stateless JWT kept in localStorage; sign-out is client-side only,
+  and repeated auth requests can hit the backend rate limiter (429).
+- Lint reports ~17 advisory React warnings (setState-in-effect, Date called in
+  render, fast-refresh exports) - warnings only, none block the build.
+- Bundle is a single ~1.1 MB chunk (Recharts); route-level code splitting is
   not applied yet.
 - Greeting is time-based, so it is not literally "Good morning" all day.
 ================================================================================

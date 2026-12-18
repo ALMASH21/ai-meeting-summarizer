@@ -12,15 +12,18 @@ Companion file: FEATURES.txt (what the app does, feature by feature)
 ================================================================================
 1. HIGH-LEVEL OVERVIEW
 ================================================================================
-This is a single-page React application rendered by Vite. There is no backend
-and no network layer: every screen reads from, and writes to, one in-memory
-collection of meetings that is mirrored into browser localStorage.
+This is a single-page React application rendered by Vite. Accounts and meeting
+data come from the real Meetly AI backend REST API (../Backend, default
+http://localhost:5000/api/v1, MongoDB behind it). The only intentionally
+simulated part is the recording experience: microphone capture, live
+transcript, processing steps and the initial summary text are generated in the
+browser, and the finished meeting is then saved through the API.
 
-Conceptually the app has four layers, and each layer only talks downward:
+Conceptually the app has five layers, and each layer only talks downward:
 
     +--------------------------------------------------------------+
     |  ROUTES / PAGES        "what screen am I on"                |
-    |  Dashboard, Recording, Summary, Meetings, Notes,            |
+    |  Auth, Dashboard, Recording, Summary, Meetings, Notes,      |
     |  Action Items, Settings, NotFound                           |
     +-------------------------------|------------------------------+
                                     | props / hook calls
@@ -31,16 +34,22 @@ Conceptually the app has four layers, and each layer only talks downward:
                                     | context hooks / callbacks
     +-------------------------------v------------------------------+
     |  HOOKS (state owners)     "what is true right now"            |
-    |  useMeetings, useRecordingSimulation, useToast               |
+    |  useAuth, useMeetings, useRecordingSimulation, useToast       |
     +-------------------------------|------------------------------+
-                                    | imports
+                                    | typed API calls
     +-------------------------------v------------------------------+
-    |  DATA + TYPES + UTILS     "the raw facts and pure helpers"    |
-    |  seedMeetings, recording mocks, types/index, format, export  |
+    |  API CLIENT (src/lib/api.ts)  fetch + token + normalizers     |
+    +-------------------------------|------------------------------+
+                                    | HTTP/JSON (Bearer JWT)
+    +-------------------------------v------------------------------+
+    |  MEETLY BACKEND REST API + MongoDB     ../Backend             |
     +--------------------------------------------------------------+
+
+Data/types/utils sit alongside as plain modules imported by every layer.
 
 Rules that keep it from becoming one giant file:
   - Pages never hold domain data; they read it from a context hook.
+  - Only src/lib/api.ts performs network requests.
   - Components never mutate data directly; they call callbacks handed down.
   - Utils are pure functions with no React imports.
   - Types live in exactly one file so every layer agrees on the shape.
@@ -56,29 +65,39 @@ Rules that keep it from becoming one giant file:
     postcss.config.js          Tailwind + autoprefixer pipeline
     tsconfig*.json             TS project refs (app / node / base)
     .oxlintrc.json             lint rules
+    .env.example               VITE_API_BASE_URL sample
     package.json               deps + scripts (dev / build / lint / preview)
 
     src/
       main.tsx                 React root: mount + global CSS import
-      App.tsx                  Router + provider stack + route table
+      App.tsx                  Router + provider stack + auth gate + route table
       index.css                Tailwind directives + base element styles
 
       types/index.ts           ALL shared models (see section 4)
 
-      data/                    mock content, no logic
-        meetings.ts            demo user + seed meeting generator (~33 KB)
+      lib/
+        api.ts                 REST client: base URL, token storage, envelope
+                               unwrapping, error mapping, 401 hook, normalizers
+                               (normalizeUser / normalizeMeeting /
+                               normalizeActionItem / normalizeTranscriptLine),
+                               and typed endpoint groups authApi / meetingsApi
+
+      data/                    static mock content for the simulated recorder
         recording.ts           live transcript lines, processing steps,
                                microphone list, recording participants
-        team.ts                team member directory for assignee filters
+        team.ts                team member names for assignee selectors
 
       hooks/                   state + side-effect owners
-        useMeetings.tsx        global meetings store (Context + reducer-ish
-                               callbacks + localStorage persistence)
-        useRecordingSimulation.ts  recording state machine + timers
+        useAuth.tsx            session (user, login/register/logout, restore
+                               via /auth/me, 401 -> signed out)
+        useMeetings.tsx        API-backed meetings + action items store
+                               (optimistic updates, rollback, refreshMeeting)
+        useRecordingSimulation.ts  recording state machine + timers (mock)
         useToast.tsx           toast queue + provider/consumer
 
       layouts/
-        AppLayout.tsx          shell: sidebar + topbar + routed <Outlet/>
+        AppLayout.tsx          shell: sidebar + topbar + routed <Outlet/> +
+                               data load-error banner with Retry
 
       pages/                   one file per route (see section 3)
       components/
@@ -99,66 +118,97 @@ Rules that keep it from becoming one giant file:
 
       utils/                   pure helpers, no React
         format.ts              dates, durations, timers, initials, greeting
+                               (empty/invalid dates render as "-" / "No due date")
         export.ts              file download, clipboard, text export
         activity.ts            meeting -> 8-week chart series
-        newMeeting.ts          recording -> new Meeting object
+        newMeeting.ts          simulated recording -> new Meeting object
         cn.ts                  className joiner
 
 
 ================================================================================
-3. ROUTING
+3. ROUTING AND AUTH GATE
 ================================================================================
-Defined in App.tsx. All routes are children of one layout route, so the shell
-(sidebar/topbar) persists and only the main content swaps.
+Defined in App.tsx.
 
     <BrowserRouter>
-      <MeetingsProvider>          <- app-wide data store
-        <ToastProvider>            <- notification channel
-          <Routes>
-            <Route element={<AppLayout />}>
-              /                   DashboardPage
-              /record             RecordingPage
-              /meetings           MeetingsPage
-              /meetings/:id       SummaryPage
-              /notes              NotesPage
-              /action-items       ActionItemsPage
-              /settings           SettingsPage
-              *                   NotFoundPage
-            </Route>
-          </Routes>
-        </ToastProvider>
-      </MeetingsProvider>
+      <ToastProvider>              <- notifications (used by pages + useMeetings)
+        <AuthProvider>             <- session state
+          <AuthGate>
+            loading  -> BootScreen ("Loading your workspace")
+            no user  -> AuthPage  (sign in / create account)
+            user     -> <Workspace>
+                          <MeetingsProvider>   <- API-backed data store
+                            <Routes>
+                              <Route element={<AppLayout />}>
+                                /                DashboardPage
+                                /record          RecordingPage
+                                /meetings        MeetingsPage
+                                /meetings/:id    SummaryPage
+                                /notes           NotesPage
+                                /action-items    ActionItemsPage
+                                /settings        SettingsPage
+                                *                NotFoundPage
+                              </Route>
+                            </Routes>
+                          </MeetingsProvider>
+          </AuthGate>
+        </AuthProvider>
+      </ToastProvider>
     </BrowserRouter>
 
 Provider order matters:
-  - MeetingsProvider is outermost because ToastProvider's confirmations may
-    read meeting state, and because every page under it uses useMeetings().
-  - ToastProvider wraps Routes so any screen can raise a toast.
-  - AppLayout is a layout route (element without path) so it renders <Outlet/>.
+  - ToastProvider is outermost so AuthProvider/MeetingsProvider and pages can
+    all raise toasts.
+  - AuthProvider restores the JWT session (GET /auth/me) before any workspace
+    or meetings request runs; Workspace is only mounted for a signed-in user,
+    so every login starts from fresh API data (no cross-account state leaks).
+  - MeetingsProvider is inside AuthGate so it mounts per session and is the
+    single data source for every page.
+  - AppLayout is a layout route (element without path) that renders <Outlet/>.
+
+AuthPage behaviour:
+  - Tabs "Sign in" / "Create account"; client-side validation (name on
+    register, email shape, password required / >= 8 chars on register).
+  - Backend errors (e.g. "Invalid email or password") appear inline in a
+    role="alert" box; no token is stored on a failed login.
+  - On success the auth token is stored and AuthGate swaps to Workspace; the
+    browser stays on the current route (so a 401 mid-session and re-login
+    resume on the same page).
+  - A sign-out button lives in the Account settings section and the sidebar.
 
 Navigation is declarative: sidebar items are a data array (label, to, icon),
 which Sidebar maps into links. Active state comes from the router's end-match
-flag, so "/" only highlights on an exact match.
+flag, so "/" only highlights on an exact match. Route changes close the mobile
+drawer and scroll the window back to the top.
 
 
 ================================================================================
-4. DATA MODEL (types/index.ts)
+4. DATA MODEL (types/index.ts) AND API CONTRACT (lib/api.ts)
 ================================================================================
-Everything revolves around one aggregate root: Meeting.
+Everything revolves around one aggregate root: Meeting, plus the signed-in
+AuthUser.
+
+  AuthUser
+    id, name, email, role ('user' | 'admin'), avatar (string | null),
+    isActive, createdAt, updatedAt
 
   Meeting
-    id            string     unique
+    id            string     Mongo ObjectId hex from the backend
     title         string     editable in the summary header
     date          ISO string when it happened
     duration      number     SECONDS (all duration maths uses seconds)
     status        'completed' | 'processing'
     participants  Participant[]  (id, name, email?, role?)
-    summary       string     AI-generated paragraph
+    summary       string     AI-generated (or simulated initial) paragraph
     keyPoints     string[]    discussion points
     decisions     string[]    decisions made
-    actionItems   ActionItem[]  (id, task, assignee, dueDate, completed)
+    actionItems   ActionItem[]  (id, task, assignee, dueDate, completed,
+                                 source?: 'manual' | 'ai')
     notes         string     user-editable
     transcript    TranscriptLine[]  (id, speaker, timestamp, text)
+    summaryStatus?      'pending' | 'completed' | 'failed' | null
+    summaryProvider?    string | null
+    summaryGeneratedAt? ISO string | null
 
   Derived types (never stored, computed on read):
     ActionItemWithMeeting  = ActionItem + meetingId/meetingTitle/meetingDate
@@ -171,37 +221,108 @@ Conventions worth knowing:
   - Durations are seconds everywhere; formatters convert for display
     (formatDuration -> "42 min", formatTimer -> "04:12",
      formatTimestamp -> "00:12:34").
-  - Dates are ISO strings so they survive JSON round-tripping to storage.
+  - Dates are ISO strings so they survive JSON round-tripping.
+  - The backend stores some optional values as null; normalizers convert them
+    to the frontend's empty-string convention:
+      actionItem.assignee  null -> ''  (rendered as "Unassigned")
+      actionItem.dueDate   null -> ''  (rendered as "No due date", never overdue)
+      optional participant email/role -> omitted
+    Format helpers (formatDate/formatTime/relativeDay/dueLabel/isOverdue) are
+    null/empty-safe and return "-" / "No due date" / false for invalid input.
   - Because action items are NESTED inside meetings, every cross-meeting view
     is built by flatMapping and re-sorting (see section 6).
+
+API client (src/lib/api.ts):
+  - Base URL: import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000/api/v1'
+    (see .env.example).
+  - Token: localStorage key "meetly.token.v1" (getToken/setToken/clearToken).
+    This is the only localStorage use in the app.
+  - Request: JSON body, Authorization: Bearer <token> when auth is required.
+  - Response envelope: success is { success: true, data, meta? }; failures are
+    { success: false, error: { message, code, details? } } and become thrown
+    ApiError-like Errors carrying message/code/status/details.
+  - 401 handling: a 401 on a token-bearing request calls clearToken() and the
+    unauthorized handler registered by AuthProvider (which sets user = null,
+    returning the app to AuthPage). The login request itself is sent without a
+    token, so a wrong password surfaces inline on the form instead.
+  - Typed endpoint groups:
+      authApi     register, login, me
+      meetingsApi list({page, limit, sort}), get(id), create(payload),
+                  update(id, patch), remove(id), regenerateSummary(id),
+                  addActionItem(meetingId, input),
+                  updateActionItem(meetingId, itemId, patch),
+                  deleteActionItem(meetingId, itemId)
 
 
 ================================================================================
 5. STATE MANAGEMENT
 ================================================================================
-There is no Redux/Zustand. Three hooks carry all state.
+There is no Redux/Zustand. Four hooks carry all state.
 
-A) useMeetings  (the single source of truth)
-   - Implemented as a Context Provider so the tree does not re-plumb props.
-   - Holds Meeting[] in useState, initialised from loadMeetings().
-   - Persistence: a useEffect writes the whole array to localStorage on every
-     change, under "meetly.meetings.v1".
-   - Reads are defensive: on parse failure, non-array JSON, or objects that
-     fail the isMeeting guard, it silently falls back to seedMeetings, so a
-     corrupted store never crashes the app. Private-browsing storage errors are
-     swallowed (app keeps working in memory).
-   - Exposes ONLY callbacks, never raw setters, so mutations stay consistent:
-       getMeeting(id)
-       addMeeting / updateMeeting / deleteMeeting
-       toggleActionItem / updateActionItem / deleteActionItem
-       resetDemoData
-   - Every callback is useCallback-stable and the context value is useMemo'd,
-     so consuming pages do not re-render needlessly.
+A) useAuth  (session owner)
+   - Holds user: AuthUser | null and loading: boolean.
+   - On mount registers the unauthorized handler so any 401 on an authenticated
+     request clears the signed-in user.
+   - On boot: if a stored token exists it calls GET /auth/me. Success restores
+     the user; any failure clears the token and leaves the visitor on AuthPage.
+     No token -> loading flips false immediately.
+   - login(email, password) / register(name, email, password): call the API,
+     store the returned JWT, set the user, and rethrow errors for AuthPage to
+     display inline.
+   - logout(): clears the token and the user (client-side; the backend issues
+     stateless JWTs, so there is no server session to revoke).
+   - State is wrapped in useMemo so consumers only re-render when the session
+     actually changes.
+
+B) useMeetings  (the single source of API-backed meeting data)
+   - Context Provider holding Meeting[] in useState; starts empty with
+     loading = true (no mock/seed data).
+   - Load (reloadMeetings): on mount, pages through
+     GET /meetings?page=N&limit=100&sort=newest until meta.hasMore is false
+     (capped at 100 pages), dedupes by id, sorts newest-first, and stores the
+     list. On failure it stores loadError and raises a toast; AppLayout shows
+     the message in a role="alert" banner with a Retry button.
+   - Mutations are asynchronous and optimistic:
+       addMeeting(meeting)                POST /meetings, then POST each action
+                                          item, then re-read GET /meetings/:id
+                                          to return the server aggregate; on
+                                          failure toasts and returns null.
+       updateMeeting(id, patch)           optimistic merge, PATCH /meetings/:id,
+                                          replace with server copy; on failure
+                                          reverts the patched keys, toasts,
+                                          returns null.
+       deleteMeeting(id)                  optimistically removes, DELETE; on
+                                          failure re-inserts and toasts,
+                                          returns false.
+       toggleActionItem(meetingId, itemId) optimistic flip, PATCH completed;
+                                          reverts on failure.
+       updateActionItem(meetingId, itemId, patch)
+                                          optimistic merge, PATCH task /
+                                          assignee / dueDate / completed
+                                          ('' -> null on the wire); reverts on
+                                          failure; returns false so the edit
+                                          modal stays open.
+       deleteActionItem(meetingId, itemId) optimistic remove, DELETE; restores
+                                          the previous list on failure.
+       refreshMeeting(id)                 GET /meetings/:id and merge into the
+                                          list; returns the fresh meeting or
+                                          null (used by summary regeneration
+                                          polling).
+     None of the methods throws to callers; each returns a success value.
+   - Mutations read the latest list from a ref, so rapid back-to-back updates
+     never race against a stale render closure.
+   - Exposes ONLY callbacks + read state (never raw setters):
+       meetings, actionItems, loading, loadError, getMeeting,
+       addMeeting, updateMeeting, deleteMeeting, toggleActionItem,
+       updateActionItem, deleteActionItem, refreshMeeting, reloadMeetings
    - Derived data: `actionItems` is a useMemo that flat-maps all meetings,
-     attaches meetingId/meetingTitle/meetingDate, and sorts by due date.
-     It is recomputed only when meetings change.
+     attaches meetingId/meetingTitle/meetingDate, and sorts by due date
+     (items without a due date go last). Recomputed only when meetings change.
+   - Loading/error states are real API states now: MeetingsTable shows
+     skeletons while loading; SummaryPage shows a loading card only when the
+     id is not yet in the list; load failures are surfaced by AppLayout.
 
-B) useRecordingSimulation  (a small state machine)
+C) useRecordingSimulation  (simulated recorder state machine)
    - Owns: state, elapsed seconds, transcript lines, processing step index.
    - Transitions: start -> recording, pause -> paused, resume -> recording,
      stop -> processing, reset -> idle. Illegal transitions are ignored.
@@ -213,34 +334,52 @@ B) useRecordingSimulation  (a small state machine)
    - Processing: on entering 'processing', four setTimeouts fire at ~1.15 s
      intervals to advance stepIndex; all are cleared on cleanup.
    - RecordingPage owns the side effect of turning a finished processing run
-     into a real Meeting (via utils/newMeeting) and navigating to it - the
-     hook itself stays free of router/data imports.
+     into a Meeting (via utils/newMeeting) and saving it through addMeeting()
+     - the hook itself stays free of router/data imports.
 
-C) useToast  (transient feedback)
-   - Context + queue of messages with an id; auto-dismiss timers.
+D) useToast  (transient feedback)
+   - Context + queue of messages with an id and tone (success/info/error);
+     auto-dismiss timers.
    - Because the file also exports a non-component helper, oxlint flags a
      fast-refresh warning (harmless, cosmetic).
 
 Local component state (useState) covers everything purely presentational:
 open/closed drawers, modal visibility, search boxes, filter dropdowns, active
-settings tab, edit forms. None of it needs global scope.
+settings tab, edit forms, and in-progress text (notes, title) before save.
+None of it needs global scope.
 
 
 ================================================================================
 6. DATA FLOW PATTERNS
 ================================================================================
 Read path:
-  seedMeetings -> localStorage (on load) -> MeetingsProvider state
+  JWT (localStorage) -> useAuth GET /auth/me -> AuthGate mounts Workspace
+    -> useMeetings reloadMeetings() GET /meetings?page=..&limit=100&sort=newest
+    -> normalizers -> MeetingsProvider state
     -> context value (useMemo) -> useMeetings() in a page
     -> page filters/sorts with useMemo
     -> page passes props to presentational components.
 
 Write path (example: complete an action item):
   Checkbox onClick -> ActionItemCard/Row onToggle
-    -> page passes toggleActionItem(meetingId, itemId)
-    -> context updates immutably (map over meetings, map over items)
-    -> derived actionItems memo recomputes
-    -> subscribers re-render -> useEffect persists to localStorage.
+    -> page calls toggleActionItem(meetingId, itemId)
+    -> context flips `completed` optimistically and re-renders
+    -> PATCH /meetings/:meetingId/action-items/:itemId { completed }
+    -> success: server copy replaces the item
+       failure: previous value restored + error toast.
+
+Write path (example: regenerate summary on SummaryPage):
+  Regenerate button -> meetingsApi.regenerateSummary(id)
+    -> POST /meetings/:id/summary { force: true }  (backend answers 202 queued)
+    -> poll GET /meetings/:id every 500 ms (up to 30 s) via refreshMeeting()
+    -> stop when summaryStatus === 'failed' (error toast)
+       or summaryStatus === 'completed' with a newer summaryGeneratedAt
+       (success toast), otherwise an info toast ("still processing").
+    -> SummaryPage renders the status badge from summaryStatus:
+       pending -> "Generating" (warning), completed -> "Generated" (brand),
+       failed -> "Generation failed" (danger), null -> "Initial summary"
+       (neutral, text written by the simulated recorder).
+    -> Regenerate is disabled while regenerating or when transcript is empty.
 
 Filtering/sorting is always memoised with useMemo keyed on
 [data, query, filters, sort], so typing in a search box recomputes exactly once
@@ -251,8 +390,13 @@ Pagination is manual slicing: pageItems = filtered.slice((page-1)*SIZE, page*SIZ
 A guard effect clamps the current page when the filtered result shrinks below
 it (e.g. after a search), preventing a blank page.
 
-"Loading" is simulated: MeetingsPage flips a loading flag after a 450 ms
-timeout so the skeleton UI is actually exercised without a server.
+Loading is driven by the provider (network fetch), not a timer. MeetingsPage
+passes `loading` down to MeetingsTable for skeleton rows.
+
+Destructive actions wait for the server: the delete-meeting modal disables its
+confirm button while the DELETE is in flight, shows the toast only on success,
+and the edit-action-item modal closes only after the PATCH succeeds. Failed
+saves show the backend's error message and keep the user's draft on screen.
 
 
 ================================================================================
@@ -263,19 +407,25 @@ This is the only place where new domain data is created:
   useRecordingSimulation            utils/newMeeting
    state: idle/recording/...   ->   buildMeetingFromRecording()
    lines: TranscriptLine[]           |
-   elapsed: seconds                  +--> Meeting object
-          |                           |     - title (editable, or generated)
-          v                           |     - duration from elapsed seconds
-  RecordingPage (stop + processing)  |     - transcript = captured lines
-          |                           |     - participants from mock list
-          +--> addMeeting()  <--------+     - summary written by
-          |        (context)                 recordingSummary()
+   elapsed: seconds                  +--> Meeting object (client id, transcript,
+          |                           |     participants, deterministic initial
+          v                           |     summary + 3 action items)
+  RecordingPage (stop + processing)  |
+          |                           |
+          +--> addMeeting(meeting) <--+     (POST /meetings, then POST each
+          |        (useMeetings)            action item, then GET the saved
+          |                                meeting; returns saved Meeting|null)
           v
-      navigate to /meetings/:id  -> SummaryPage renders it
+     success -> toast + navigate to /meetings/:saved.id
+     failure -> provider toast; createdRef reset and recorder reset() to idle
+     (unmount/cancel is guarded by a `cancelled` flag)
 
-So a finished recording immediately appears in the dashboard stats, the
-meetings table, and the action-items list - proving the whole read/write loop
-works end to end without a server.
+So a finished "recording" is persisted through the REST API and immediately
+appears in the dashboard stats, the meetings table, notes, action items and
+search data derived from the provider. The summary text shown right after
+recording is the simulated initial summary (summaryStatus is null ->
+"Initial summary" badge); pressing Regenerate invokes the real backend
+summarisation pipeline over the stored transcript.
 
 
 ================================================================================
@@ -293,13 +443,20 @@ works end to end without a server.
 - Composition over configuration: Card + CardHeader + SectionHeading assemble
   every panel; SectionCard + SettingRow build every settings block. This is
   what keeps spacing/typography consistent app-wide.
-- Controlled inputs: forms hold their own state and only push to the context
-  on Save (EditActionItemModal, MeetingHeader title edit, NotesEditor) so
-  half-typed edits are never persisted.
+- Controlled inputs: forms hold their own state and only push to the API on
+  Save (EditActionItemModal, MeetingHeader title edit on blur/Enter,
+  NotesEditor Save button). Half-typed edits are never persisted; failed saves
+  keep the draft and surface an error toast.
 - Modal manages open/close + focus + Escape + backdrop click internally; the
-  parent only decides visibility and the confirm action.
-- Empty/loading/error states are components (EmptyState, Skeleton), not
-  inline conditionals, so every list has a designed fallback.
+  parent only decides visibility and the confirm action. Modals disable their
+  actions while a request is in flight and ignore close while saving.
+- Empty/loading/error states are components (EmptyState, Skeleton, alert
+  banner), not inline conditionals, so every list has a designed fallback.
+- Null-tolerant presentation: optional backend fields are normalized at the
+  API boundary, then components render explicit labels ("Unassigned",
+  "No due date") instead of relying on truthy strings.
+- Action row edit controls are always visible (no hover-only opacity) so they
+  stay reachable by keyboard, screen readers and touch devices.
 
 
 ================================================================================
@@ -314,24 +471,35 @@ works end to end without a server.
     keyframes/anim  : fade-in, fade-in-up, scale-in, pulse-ring, shimmer
 - Composition helper cn() merges conditional class strings.
 - Breakpoints: mobile-first single column; sm/md refine spacing; lg switches
-  to the 260px sidebar layout; xl expands the stat grid to 4-up and the
-  lower dashboard grid to a 3/2 split.
-- Content column is capped at 1240px and centred so wide monitors stay
+  to the sidebar layout; xl expands the stat grid to 4-up and the lower
+  dashboard grid to a 3/2 split.
+- Content column is capped at 1320px inside AppLayout so wide monitors stay
   readable.
 
 
 ================================================================================
 10. BUILD / TOOLING
 ================================================================================
-  npm run dev     Vite dev server with HMR
+  npm run dev     Vite dev server with HMR (http://localhost:5173)
   npm run build   tsc -b (type-check all project refs) then vite build
   npm run lint    oxlint
   npm run preview serve the production build
 
-Current health: build passes with 0 type errors; lint shows 14 React warnings
-(setState-in-effect, Date called during render, fast-refresh exports) - all
-advisory. One build warning: the JS bundle is ~1.1 MB in a single chunk
-because Recharts is bundled eagerly; route-level lazy() would split it.
+Environment: copy .env.example to .env to override VITE_API_BASE_URL
+(defaults to http://localhost:5000/api/v1). .env files are gitignored.
+
+Current health: build passes with 0 type errors; lint reports ~17 advisory
+React warnings (setState-in-effect, Date called during render, fast-refresh
+only-export) - none block the build. One build warning: the JS bundle is
+~1.1 MB in a single chunk because Recharts is bundled eagerly; route-level
+lazy() would split it.
+
+Verification performed: a Playwright browser smoke flow (register -> simulated
+recording persisted via API -> notes/title/action-item PATCHes -> summary
+regenerate + polling -> reload persistence -> action-item edit modal with
+Unassigned/no due date -> dashboard/settings -> sign out/in -> invalid token
+and mid-session 401 handling -> delete meeting -> 404) passed all 20 checks
+against the real backend (stub AI summariser + inline queue).
 
 
 ================================================================================
@@ -339,39 +507,70 @@ because Recharts is bundled eagerly; route-level lazy() would split it.
 ================================================================================
 Add a page      -> create src/pages/XPage.tsx, add a <Route> in App.tsx,
                    add a nav item to Sidebar's NAV array.
-Add a field     -> extend the Meeting interface in types/index.ts, adjust the
-                   seed generator in data/meetings.ts, then the summary/export
+Add a field     -> extend the Meeting interface in types/index.ts, add it to
+                   the normalizer and payload whitelist in lib/api.ts (and the
+                   matching backend validator/model), then the summary/export
                    renderers; TypeScript will point at every affected site.
 Add a screen
 with shared data-> read from useMeetings(); if the store lacks it, add a
-                   callback there rather than mutating props locally.
-Wire a backend   -> replace the bodies of the callbacks in useMeetings with
-                   API calls and loadMeetings() with a fetch; every page keeps
-                   working because they only depend on the hook's contract.
-                   Recording: replace useRecordingSimulation with real
-                   MediaRecorder + socket streaming at the same four states.
+                   callback there (optimistic + rollback, returning success
+                   values) rather than mutating props locally.
+Add an endpoint  -> add a typed function to src/lib/api.ts, then expose it via
+                   a hook; pages never call fetch directly.
+Wire real audio   -> replace useRecordingSimulation's internals with
+                   MediaRecorder + the backend Socket.IO events (meeting:join,
+                   recording:start/pause/resume/stop, audio:chunk,
+                   transcription:partial/final, processing:completed/
+                   failed, summary:started/completed/failed). RecordingPage
+                   already consumes the same four states and would then
+                   refreshMeeting() on completion instead of POSTing a
+                   simulated meeting.
+Account features -> profile update / avatar / workspace / billing / account
+                   deletion need new backend endpoints first; then add them to
+                   authApi and replace the honest placeholder toasts/disabled
+                   controls in ProfileSection and AccountSection.
 
 
 ================================================================================
-12. RELATIONSHIP TO THE BACKEND SPEC
+12. RELATIONSHIP TO THE BACKEND
 ================================================================================
-The backend spec (phases 1-6: auth, meetings CRUD, Socket.IO audio streaming,
-speech-to-text, Redis/BullMQ, AI summaries, search/exports/security/testing)
-maps onto this frontend as follows:
+The backend (../Backend; see its ARCHITECTURE.txt) exposes auth, meetings CRUD
++ action items, Socket.IO realtime transcription, BullMQ processing, AI
+summaries, search/exports/security. Current frontend mapping:
 
-  Frontend piece                        Backend counterpart
-  ------------------------------------   -------------------------------
-  useMeetings store + localStorage   ->  meeting repository + MongoDB
-  RecordingPage four states          ->  Socket.IO audio stream + events
-  TranscriptPanel live lines         ->  transcription:partial / :final
-  ProcessingScreen four steps        ->  BullMQ job stages
-  SummaryPage summary/decisions/     ->  AI summary service output
-    action items
-  MeetingsPage search/filter         ->  indexed queries + search API
-  Download / Share                   ->  export endpoints
-  Toast on failures                  ->  centralized error handler output
+  Frontend piece                        Backend counterpart          Status
+  ------------------------------------  ---------------------------  ---------
+  AuthPage + useAuth                 ->  /api/v1/auth/*              wired
+  useMeetings list + mutations       ->  /api/v1/meetings +         wired
+                                          /action-items
+  SummaryPage regenerate + polling   ->  POST /meetings/:id/summary wired
+                                          (202) + GET /meetings/:id
+  Title edit / NotesEditor           ->  PATCH /meetings/:id         wired
+  MeetingsPage delete                ->  DELETE /meetings/:id        wired
+  Dashboard / Notes / Action Items   ->  derived from GET /meetings  wired
+  Profile / Account info             ->  GET /auth/me user           wired
+  Settings profile editing, avatar,
+    workspace rename, billing,
+    account deletion                  ->  (no endpoint exists)       honest
+                                                                     placeholder
+  RecordingPage four states,
+    live transcript, processing       ->  Socket.IO + STT + workers  simulated
+    steps, initial summary               (not called yet)            client-side
+  Transcript live lines              ->  transcription:partial/final not wired
+  Meeting search box                 ->  client-side filter over     wired to list
+                                          loaded meetings            (not /search)
+  Download / Share                   ->  export endpoints           client-side
+                                                                     text file / link
 
-Until that backend exists, everything above is served by mock data.
+Contract notes:
+  - Every meeting returned by the API (single read, list and search) uses the
+    same wire shape: id (Mongo hex string), no _id / __v; the normalizer also
+    tolerates a raw `_id` defensively.
+  - The backend is the source of truth: after any mutation the client stores
+    the server's returned object, and regenerate polls until the server reports
+    a newer summaryGeneratedAt or a failure.
+  - Recording remains the one deliberately simulated flow; README.md and the
+    recording/Auth page copy state this explicitly.
 
 
 ================================================================================
