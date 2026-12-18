@@ -2,7 +2,7 @@ import { Bell, ChevronRight, Menu, Mic, Search } from 'lucide-react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { Avatar } from '../ui/Avatar'
 import { buttonStyles } from '../ui/Button'
-import { DEMO_USER } from '../../data/meetings'
+import { useAuth } from '../../hooks/useAuth'
 import { useToast } from '../../hooks/useToast'
 
 function pageTitle(pathname: string): string {
@@ -20,6 +20,7 @@ export function Topbar({ onMenu }: { onMenu: () => void }) {
   const { pathname } = useLocation()
   const navigate = useNavigate()
   const { toast } = useToast()
+  const { user } = useAuth()
 
   return (
     <header className="sticky top-0 z-30 border-b border-line bg-paper/80 backdrop-blur-xl">
@@ -72,7 +73,7 @@ export function Topbar({ onMenu }: { onMenu: () => void }) {
         </button>
 
         <Link to="/settings" aria-label="Open profile settings" className="rounded-full focus-ring">
-          <Avatar name={DEMO_USER.name} size="md" />
+          <Avatar name={user?.name ?? 'You'} size="md" />
         </Link>
       </div>
     </header>

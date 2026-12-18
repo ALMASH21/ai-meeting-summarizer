@@ -8,12 +8,13 @@ import { QuickStartCard } from '../components/dashboard/QuickStartCard'
 import { RecentMeetingsTable } from '../components/dashboard/RecentMeetingsTable'
 import { UpcomingActionItems } from '../components/dashboard/UpcomingActionItems'
 import { useMeetings } from '../hooks/useMeetings'
+import { useAuth } from '../hooks/useAuth'
 import { buildActivitySeries } from '../utils/activity'
-import { DEMO_USER } from '../data/meetings'
 import { formatDate, formatDuration, greeting, isOverdue, relativeDay } from '../utils/format'
 
 export function DashboardPage() {
   const { meetings, actionItems, toggleActionItem } = useMeetings()
+  const { user } = useAuth()
 
   const completed = meetings.filter((meeting) => meeting.status === 'completed')
   const totalSeconds = meetings.reduce((total, meeting) => total + meeting.duration, 0)
@@ -24,7 +25,7 @@ export function DashboardPage() {
     (meeting) => Date.now() - new Date(meeting.date).getTime() < 7 * 24 * 60 * 60 * 1000,
   ).length
   const activity = buildActivitySeries(meetings)
-  const firstName = DEMO_USER.name.split(' ')[0]
+  const firstName = user?.name.trim().split(/\s+/)[0] || 'there'
   const latest = meetings[0]
 
   return (

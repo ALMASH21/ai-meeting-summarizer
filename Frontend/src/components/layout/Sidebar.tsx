@@ -1,6 +1,7 @@
 import {
   CheckSquare,
   LayoutDashboard,
+  LogOut,
   Mic,
   Settings,
   Sparkles,
@@ -12,7 +13,8 @@ import { Link, NavLink } from 'react-router-dom'
 import { Avatar } from '../ui/Avatar'
 import { Logo } from './Logo'
 import { cn } from '../../utils/cn'
-import { DEMO_USER } from '../../data/meetings'
+import { useAuth } from '../../hooks/useAuth'
+import { useMeetings } from '../../hooks/useMeetings'
 
 interface NavItem {
   label: string
@@ -81,6 +83,16 @@ function NavSection({ label, items, onNavigate }: { label: string; items: NavIte
 }
 
 export function Sidebar({ open, onClose }: SidebarProps) {
+  const { user, logout } = useAuth()
+  const { meetings } = useMeetings()
+
+  const displayName = user?.name ?? 'Your account'
+  const displayEmail = user?.email ?? ''
+  const roleLabel = user?.role === 'admin' ? 'Admin' : 'Member'
+  const totalMinutes = Math.round(
+    meetings.reduce((total, meeting) => total + meeting.duration, 0) / 60,
+  )
+
   return (
     <>
       <div
@@ -134,42 +146,56 @@ export function Sidebar({ open, onClose }: SidebarProps) {
 
           <div className="mx-1 mt-6 rounded-card border border-line bg-surface/70 p-4">
             <div className="flex items-center justify-between">
-              <p className="font-mono text-[9.5px] uppercase tracking-[0.16em] text-ink-faint">Plan</p>
+              <p className="font-mono text-[9.5px] uppercase tracking-[0.16em] text-ink-faint">
+                Library
+              </p>
               <span className="rounded-full bg-accent-soft px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] text-accent-deep">
-                {DEMO_USER.plan}
+                {roleLabel}
               </span>
             </div>
             <p className="mt-2 font-serif text-[19px] leading-tight tracking-[-0.015em] text-ink">
-              12.4 of 40 hrs
+              {meetings.length} {meetings.length === 1 ? 'meeting' : 'meetings'}
             </p>
-            <p className="mt-0.5 text-[11px] text-ink-muted">Recording time this month</p>
-            <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-paper-deep">
-              <div className="h-full w-[31%] rounded-full bg-accent" />
-            </div>
+            <p className="mt-0.5 text-[11px] text-ink-muted">
+              {totalMinutes} min recorded in your workspace
+            </p>
             <Link
               to="/settings"
               onClick={onClose}
               className="mt-3 inline-flex items-center gap-1 text-[11px] font-medium text-ink-muted transition-colors hover:text-accent"
             >
-              Manage plan
+              Manage account
               <span aria-hidden>→</span>
             </Link>
           </div>
         </div>
 
         <div className="border-t border-line p-3">
-          <Link
-            to="/settings"
-            onClick={onClose}
-            className="flex items-center gap-2.5 rounded-2xl border border-transparent px-2 py-2 transition-colors hover:border-line hover:bg-surface/70"
-          >
-            <Avatar name={DEMO_USER.name} size="md" />
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-[13px] font-medium text-ink">{DEMO_USER.name}</p>
-              <p className="truncate text-[11px] text-ink-muted">{DEMO_USER.email}</p>
-            </div>
-            <span className="font-mono text-[9px] uppercase tracking-[0.12em] text-ink-faint">Pro</span>
-          </Link>
+          <div className="flex items-center gap-1.5">
+            <Link
+              to="/settings"
+              onClick={onClose}
+              className="flex min-w-0 flex-1 items-center gap-2.5 rounded-2xl border border-transparent px-2 py-2 transition-colors hover:border-line hover:bg-surface/70"
+            >
+              <Avatar name={displayName} size="md" />
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-[13px] font-medium text-ink">{displayName}</p>
+                <p className="truncate text-[11px] text-ink-muted">{displayEmail}</p>
+              </div>
+            </Link>
+            <button
+              type="button"
+              onClick={() => {
+                onClose()
+                logout()
+              }}
+              aria-label="Sign out"
+              title="Sign out"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-ink-faint transition-colors hover:bg-ink/5 hover:text-ink focus-ring"
+            >
+              <LogOut className="h-4 w-4" />
+            </button>
+          </div>
         </div>
       </aside>
     </>
