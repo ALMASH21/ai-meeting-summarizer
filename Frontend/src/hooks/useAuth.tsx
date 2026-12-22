@@ -3,9 +3,6 @@ import type { ReactNode } from 'react'
 import type { AuthUser } from '../types'
 import {
   authApi,
-  clearToken,
-  getToken,
-  setToken,
   setUnauthorizedHandler,
 } from '../lib/api'
 
@@ -14,6 +11,7 @@ interface AuthContextValue {
   loading: boolean
   login: (email: string, password: string) => Promise<AuthUser>
   register: (name: string, email: string, password: string) => Promise<AuthUser>
+  loginWithGoogle: (credential: string) => Promise<AuthUser>
   logout: () => void
 }
 
@@ -29,14 +27,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => setUnauthorizedHandler(null)
   }, [])
 
-  // Restore the session from the stored JWT on first load.
+  // Restore the HttpOnly cookie session on first load.
   useEffect(() => {
-    const token = getToken()
-    if (!token) {
-      setLoading(false)
-      return
-    }
-
     let cancelled = false
     authApi
       .me()
@@ -44,7 +36,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (!cancelled) setUser(restored)
       })
       .catch(() => {
-        clearToken()
         if (!cancelled) setUser(null)
       })
       .finally(() => {
@@ -58,26 +49,30 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const login = useCallback(async (email: string, password: string) => {
     const session = await authApi.login({ email, password })
-    setToken(session.token)
     setUser(session.user)
     return session.user
   }, [])
 
   const register = useCallback(async (name: string, email: string, password: string) => {
     const session = await authApi.register({ name, email, password })
-    setToken(session.token)
+    setUser(session.user)
+    return session.user
+  }, [])
+
+  const loginWithGoogle = useCallback(async (credential: string) => {
+    const session = await authApi.loginWithGoogle({ credential })
     setUser(session.user)
     return session.user
   }, [])
 
   const logout = useCallback(() => {
-    clearToken()
+    void authApi.logout().catch(() => undefined)
     setUser(null)
   }, [])
 
   const value = useMemo<AuthContextValue>(
-    () => ({ user, loading, login, register, logout }),
-    [user, loading, login, register, logout],
+    () => ({ user, loading, login, register, loginWithGoogle, logout }),
+    [user, loading, login, register, loginWithGoogle, logout],
   )
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>

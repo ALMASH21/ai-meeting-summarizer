@@ -88,7 +88,6 @@ export function Sidebar({ open, onClose }: SidebarProps) {
 
   const displayName = user?.name ?? 'Your account'
   const displayEmail = user?.email ?? ''
-  const roleLabel = user?.role === 'admin' ? 'Admin' : 'Member'
   const totalMinutes = Math.round(
     meetings.reduce((total, meeting) => total + meeting.duration, 0) / 60,
   )
@@ -145,14 +144,9 @@ export function Sidebar({ open, onClose }: SidebarProps) {
           <NavSection label="Account" items={ACCOUNT_NAV} onNavigate={onClose} />
 
           <div className="mx-1 mt-6 rounded-card border border-line bg-surface/70 p-4">
-            <div className="flex items-center justify-between">
-              <p className="font-mono text-[9.5px] uppercase tracking-[0.16em] text-ink-faint">
-                Library
-              </p>
-              <span className="rounded-full bg-accent-soft px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] text-accent-deep">
-                {roleLabel}
-              </span>
-            </div>
+            <p className="font-mono text-[9.5px] uppercase tracking-[0.16em] text-ink-faint">
+              Library
+            </p>
             <p className="mt-2 font-serif text-[19px] leading-tight tracking-[-0.015em] text-ink">
               {meetings.length} {meetings.length === 1 ? 'meeting' : 'meetings'}
             </p>
@@ -177,7 +171,7 @@ export function Sidebar({ open, onClose }: SidebarProps) {
               onClick={onClose}
               className="flex min-w-0 flex-1 items-center gap-2.5 rounded-2xl border border-transparent px-2 py-2 transition-colors hover:border-line hover:bg-surface/70"
             >
-              <Avatar name={displayName} size="md" />
+              <Avatar name={displayName} imageUrl={user?.avatar} size="md" />
               <div className="min-w-0 flex-1">
                 <p className="truncate text-[13px] font-medium text-ink">{displayName}</p>
                 <p className="truncate text-[11px] text-ink-muted">{displayEmail}</p>

@@ -4,7 +4,7 @@ MEETLY AI - BACKEND INTERVIEW QUESTIONS & ANSWERS
 Project : Meetly AI (AI Meeting Summarizer) - Backend
 Stack   : Node.js + Express + MongoDB (Mongoose) + Socket.IO + Redis/BullMQ
           + provider layers for speech-to-text, AI summaries and storage
-Tests   : 10 suites / 119 tests
+Tests   : 13 suites / 129 tests
 Purpose : Study guide - likely interview questions with answers grounded in the
           actual implementation. File names and numbers match the code.
 ================================================================================
@@ -21,20 +21,20 @@ summary, decisions and action items. Results are validated, stored in MongoDB,
 pushed to the client over sockets, and exposed through REST for search,
 exports and retries. The backend is layered - routes -> controllers ->
 services -> repositories - every query is owner-scoped, and dev/test runs with
-zero infrastructure thanks to stub providers and an inline queue. It has 119
+zero infrastructure thanks to stub providers and an inline queue. It has 129
 tests."
 
 NUMBERS TO REMEMBER
 --------------------------------------------------------------------------------
-  Tests                 10 suites / 119 tests
+  Tests                 13 suites / 129 tests
   bcrypt cost           12
   JWT expiry            7 days
-  Rate limits           300 / 15 min global, 50 / 15 min on /auth
+  Rate limits           300 / 15 min global, 10 failed attempts / 15 min on auth
   Audio limits          512 KB per chunk, 120 chunks / 10 s, 25 MB per session
   Queue                 3 attempts, 2 s exponential backoff, concurrency 2
   AI transcript cap     24,000 characters
   Password hashing      bcrypt, cost 12, select:false
-  Storage               local disk by default, S3-compatible opt-in
+  Storage               local by default; private Cloudinary or S3-compatible opt-in
 
 
 ================================================================================
@@ -101,6 +101,31 @@ Q: Why is the password select:false?
 A: It is excluded from every query by default. Only the login path explicitly
    asks for it with .select('+password'), so a normal user document can never
    leak the hash.
+
+Q: How does forgot-password work?
+A: The backend emails a random 256-bit reset token, stores only its SHA-256
+   hash, and expires it after 30 minutes. Reset is one-time, updates the
+   bcrypt password hash, and returns a generic request response to avoid
+   revealing whether an email belongs to an account. SMTP uses Nodemailer.
+
+Q: How does Google sign-in work?
+A: The frontend receives a Google ID token and sends it to POST /auth/google.
+   The backend verifies the token and its audience with google-auth-library,
+   requires a verified email, then links the Google subject to an existing
+   account or creates a passwordless account. The same backend JWT session is
+   returned for both Google and password-based sign-in.
+
+Q: How do you protect the authentication endpoints from brute-force attempts?
+A: express-rate-limit allows 10 failed credential attempts per IP per 15-minute
+   window by default. Successful responses are not counted, and limited requests
+   receive a standard 429 response. The limit is configurable with
+   AUTH_RATE_LIMIT_MAX; reset email requests are separately limited to 5 per
+   hour by default. The in-memory stores are per process.
+
+Q: What configuration does Google sign-in need?
+A: The same OAuth Web client ID is set as VITE_GOOGLE_CLIENT_ID in the frontend
+   and GOOGLE_CLIENT_ID in the backend. The frontend origin must also be listed
+   as an authorized JavaScript origin in Google Cloud Console.
 
 Q: How does socket authentication work?
 A: The handshake uses the exact same authenticateToken() function as REST,
@@ -391,9 +416,9 @@ A: It is basic full-text search: stemming depends on the language, there is no
    I would use Atlas Search, Elasticsearch/OpenSearch, or cursor pagination.
 
 Q: Why a storage adapter?
-A: Local disk and S3 are interchangeable behind opaque keys. The AWS SDK is
-   loaded lazily, so dev/test never load it. Both drivers reject absolute paths
-   and ".." traversal, and keys are server-generated.
+A: Local disk, S3, and Cloudinary are interchangeable behind opaque keys.
+   Cloudinary recordings use authenticated delivery and short-lived signed
+   download URLs; provider credentials stay on the backend.
 
 Q: Why not store audio forever?
 A: Cost and privacy. Successful recordings are deleted unless KEEP_AUDIO=true;
@@ -414,7 +439,7 @@ Q: Describe your testing strategy.
 A: Jest + Supertest against the real Express app and a real MongoDB
    (mongodb-memory-server), plus socket.io-client against a real HTTP +
    Socket.IO server on an ephemeral port. Very little is mocked: external HTTP
-   is injected as a fake fetch, and the queue runs inline. 10 suites, 119 tests,
+   is injected as a fake fetch, and the queue runs inline. 13 suites, 129 tests,
    no Docker/Redis/network/API key.
 
 Q: How do you test asynchronous jobs and socket events?
@@ -435,9 +460,10 @@ A: A state-machine bug where processing had no allowed transition, so every
    cold-database search failure when the text index was not ready.
 
 Q: What is not tested?
-A: The S3 driver and the real BullMQ driver are not exercised against live
-   services; there is no coverage threshold, no browser end-to-end test, and
-   load testing is a manual script rather than a CI gate.
+A: Cloudinary and S3 are not exercised against live services, and the real
+   BullMQ driver is not exercised against Redis; there is no coverage threshold,
+   no browser end-to-end test, and load testing is a manual script rather than
+   a CI gate.
 
 Q: Why mongodb-memory-server instead of Docker Mongo?
 A: Tests must run on any machine or CI with Docker stopped, and each run starts

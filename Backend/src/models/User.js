@@ -35,9 +35,17 @@ const userSchema = new Schema(
     },
     password: {
       type: String,
-      required: [true, 'Password is required'],
+      required: false,
       minlength: [8, 'Password must be at least 8 characters'],
       select: false, // never returned unless explicitly selected
+    },
+    passwordResetTokenHash: { type: String, select: false },
+    passwordResetExpires: { type: Date, select: false },
+    googleId: {
+      type: String,
+      unique: true,
+      sparse: true,
+      select: false,
     },
     role: {
       type: String,

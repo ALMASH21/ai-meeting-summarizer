@@ -19,8 +19,6 @@ const BASE_URL = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000/ap
   '',
 )
 
-const TOKEN_KEY = 'meetly.token.v1'
-
 export class ApiError extends Error {
   status: number
   code: string
@@ -32,30 +30,6 @@ export class ApiError extends Error {
     this.status = status
     this.code = code
     this.details = details
-  }
-}
-
-export function getToken(): string | null {
-  try {
-    return window.localStorage.getItem(TOKEN_KEY)
-  } catch {
-    return null
-  }
-}
-
-export function setToken(token: string): void {
-  try {
-    window.localStorage.setItem(TOKEN_KEY, token)
-  } catch {
-    // Storage can be unavailable in private browsing; the in-memory session still works.
-  }
-}
-
-export function clearToken(): void {
-  try {
-    window.localStorage.removeItem(TOKEN_KEY)
-  } catch {
-    // Ignore unavailable storage.
   }
 }
 
@@ -74,6 +48,15 @@ export interface RegisterInput {
 
 export interface LoginInput {
   email: string
+  password: string
+}
+
+export interface GoogleLoginInput {
+  credential: string
+}
+
+export interface PasswordResetInput {
+  token: string
   password: string
 }
 
@@ -154,10 +137,8 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<{
   meta?: ApiEnvelope<T>['meta']
 }> {
   const { method = 'GET', body, auth = true, signal } = options
-  const token = auth ? getToken() : null
   const headers: Record<string, string> = { Accept: 'application/json' }
   if (body !== undefined) headers['Content-Type'] = 'application/json'
-  if (token) headers.Authorization = `Bearer ${token}`
 
   let response: Response
   try {
@@ -166,6 +147,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<{
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
       signal,
+      credentials: 'include',
     })
   } catch (error) {
     if (
@@ -195,15 +177,14 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<{
 
   // A 401 on a request that carried a token means the session is no longer valid.
   // Login failures also return 401 but carry no token, so they stay on the form.
-  if (response.status === 401 && token) {
-    clearToken()
+  if (response.status === 401 && auth) {
     unauthorizedHandler?.()
   }
 
   if (!response.ok || !payload || payload.success !== true) {
     const message =
       payload?.error?.message ||
-      (response.status === 401 && token
+      (response.status === 401 && auth
         ? 'Your session has expired. Please sign in again.'
         : `Request failed with status ${response.status}`)
     throw new ApiError(
@@ -379,9 +360,40 @@ export const authApi = {
     return normalizeSession(data)
   },
 
+  async loginWithGoogle(input: GoogleLoginInput): Promise<AuthSession> {
+    const { data } = await request<unknown>('/auth/google', {
+      method: 'POST',
+      body: input,
+      auth: false,
+    })
+    return normalizeSession(data)
+  },
+
+  async requestPasswordReset(email: string): Promise<{ message: string }> {
+    const { data } = await request<{ message: string }>('/auth/forgot-password', {
+      method: 'POST',
+      body: { email },
+      auth: false,
+    })
+    return data
+  },
+
+  async resetPassword(input: PasswordResetInput): Promise<{ message: string }> {
+    const { data } = await request<{ message: string }>('/auth/reset-password', {
+      method: 'POST',
+      body: input,
+      auth: false,
+    })
+    return data
+  },
+
   async me(): Promise<AuthUser> {
     const { data } = await request<{ user?: unknown }>('/auth/me')
     return normalizeUser(data?.user)
+  },
+
+  async logout(): Promise<void> {
+    await request<unknown>('/auth/logout', { method: 'POST' })
   },
 }
 

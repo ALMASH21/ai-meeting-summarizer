@@ -12,7 +12,6 @@ export function ProfileSection() {
   const { toast } = useToast()
   const name = user?.name ?? ''
   const email = user?.email ?? ''
-  const roleLabel = user?.role === 'admin' ? 'Admin' : 'Member'
 
   return (
     <SectionCard
@@ -40,7 +39,7 @@ export function ProfileSection() {
       }
     >
       <div className="flex flex-wrap items-center gap-4 border-b border-line/70 px-5 py-5 sm:px-6">
-        <Avatar name={name || 'Your account'} size="xl" />
+        <Avatar name={name || 'Your account'} imageUrl={user?.avatar} size="xl" />
         <div className="min-w-0 flex-1">
           <p className="text-[14px] font-medium text-ink">{name || 'Your name'}</p>
           <p className="text-[11.5px] text-ink-muted">{email}</p>
@@ -71,12 +70,6 @@ export function ProfileSection() {
             Email
           </Label>
           <Input id="profile-email" type="email" value={email} readOnly disabled />
-        </div>
-        <div>
-          <Label htmlFor="profile-role" className="mb-1.5">
-            Role
-          </Label>
-          <Input id="profile-role" value={roleLabel} readOnly disabled />
         </div>
         <div>
           <Label htmlFor="profile-created" className="mb-1.5">

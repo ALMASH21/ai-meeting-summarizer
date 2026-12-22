@@ -8,7 +8,7 @@ Stack   : Node.js 22 + Express 4 + MongoDB (Mongoose 8) + JWT
           Speech-to-text provider layer (stub default | OpenAI Whisper)
           BullMQ 5 + Redis (background jobs: inline default in dev/test)
           AI summary provider layer (stub default | OpenAI chat completions)
-          Storage adapter (local disk default | S3-compatible object storage)
+          Storage adapter (local disk default | S3-compatible | private Cloudinary)
           Jest + Supertest + mongodb-memory-server + socket.io-client (tests)
           Docker Compose (MongoDB 7 + Redis 7 for local dev)
 Purpose : Explain HOW the code is organised and HOW a request flows, without
@@ -137,6 +137,7 @@ pub/sub) instead of calling sockets directly.
         storage/            audio storage (Phase 6), see section 10
           localDriver.js     STORAGE_DRIVER=local - storage/ on disk
           s3Driver.js        STORAGE_DRIVER=s3 - lazy-loaded AWS SDK v3
+          cloudinaryDriver.js STORAGE_DRIVER=cloudinary - authenticated media
           index.js           getStorage() factory (env-driven, cached)
 
       controllers/
@@ -564,6 +565,8 @@ the same events the frontend already consumes.
                         SDK is required lazily, so local/test runs never load
                         it. Credentials come from env or the standard AWS
                         provider chain.
+       cloudinary       audio is stored as an authenticated video resource;
+                        backend reads it via short-lived signed download URLs.
      Everything above the adapter deals in opaque keys, never file paths, so
      moving audio to object storage is an env change.
 

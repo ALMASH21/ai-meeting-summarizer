@@ -8,7 +8,7 @@
  * re-run the exact same recording.
  *
  * Phase 6 replaced direct `fs` calls with the storage adapter, so the same
- * code works with local disk (default) or S3 (STORAGE_DRIVER=s3).
+ * code works with local disk, S3, or authenticated Cloudinary storage.
  */
 const crypto = require('node:crypto');
 const path = require('node:path');

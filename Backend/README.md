@@ -52,6 +52,15 @@ MONGO_URI=mongodb://127.0.0.1:27017/meetly
 JWT_SECRET=<random hex from step 2>
 JWT_EXPIRES_IN=7d
 CORS_ORIGIN=http://localhost:5173   # Vite dev server
+GOOGLE_CLIENT_ID=<OAuth 2.0 Web client ID> # optional; enable Google sign-in
+
+# Optional: password-reset email over SMTP (Gmail requires an App Password)
+FRONTEND_URL=http://localhost:5173
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=587
+SMTP_SECURE=false
+SMTP_USER=<your-email@gmail.com>
+SMTP_PASS=<your-16-character-app-password>
 
 # Phase 3: speech-to-text
 STT_PROVIDER=stub        # stub (offline, default) | openai (real Whisper API)
@@ -69,10 +78,22 @@ AI_PROVIDER=stub         # stub (offline, default) | openai
 AI_MODEL=gpt-4o-mini
 
 # Phase 6: audio storage
-STORAGE_DRIVER=local     # local (storage/) | s3
+STORAGE_DRIVER=local     # local (storage/) | cloudinary | s3
 KEEP_AUDIO=false         # true = successful recordings bhi rakho
+# Cloudinary use karne ke liye STORAGE_DRIVER=cloudinary set karke:
+# CLOUDINARY_CLOUD_NAME=...
+# CLOUDINARY_API_KEY=...
+# CLOUDINARY_API_SECRET=...
 # OPENAI_API_KEY=sk-...  # STT_PROVIDER=openai YA AI_PROVIDER=openai par zaroori
 ```
+
+Cloudinary recordings `authenticated` delivery ke saath store hoti hain; API
+signed, short-lived URL se processing ke liye audio read karti hai. Credentials
+sirf backend `.env` mein rakhein.
+
+Password reset ke liye SMTP settings configure karein. Gmail ke saath normal
+account password nahi, Google Account se generated App Password use karein.
+Reset links 30 minutes baad expire hote hain and only one time use ho sakte hain.
 
 > API keys sirf server par rehti hain (`.env`) - frontend kabhi nahi dekhta.
 > `STT_PROVIDER=openai` / `AI_PROVIDER=openai` bina `OPENAI_API_KEY` ke boot hi
@@ -86,7 +107,7 @@ KEEP_AUDIO=false         # true = successful recordings bhi rakho
 ```bash
 npm run dev     # auto-reload (node --watch) - API + in-process worker
 npm start       # production-style
-npm test        # jest (119 tests) - in-memory MongoDB, no Redis
+npm test        # jest (129 tests) - in-memory MongoDB, no Redis
 ```
 
 Production queue (optional, recommended for scale):
@@ -135,6 +156,8 @@ chhod kar).
 |--------|-----------------|-------------------------------------|-----------------------|
 | POST   | `/auth/register`| `{name, email, password}`           | 201 `{user, token}`   |
 | POST   | `/auth/login`   | `{email, password}`                 | 200 `{user, token}`   |
+| POST   | `/auth/forgot-password` | `{email}`                    | 202 generic response  |
+| POST   | `/auth/reset-password` | `{token, password}`             | 200 reset confirmation |
 | GET    | `/auth/me`      | -                                   | 200 `{user}`          |
 
 ### Meetings
@@ -316,7 +339,7 @@ src/
     processing/    recordingPipeline (transcribe) + summaryPipeline (AI)
     transcription/ STT providers (stub | openai) + segment mapping
     ai/            summary providers (stub | openai) + output schema
-    storage/       audio storage: localDriver | s3Driver + factory
+    storage/       audio storage: localDriver | s3Driver | cloudinaryDriver + factory
     realtime.js    EventEmitter + optional Redis pub/sub fan-out
   controllers/     HTTP adapters (req -> service -> res)
   routes/          URL mapping + validation chains
@@ -341,8 +364,11 @@ tests/             Jest + Supertest + socket.io-client, in-memory MongoDB
   nahi chal raha: `docker compose up -d` ya `QUEUE_DRIVER=inline` set karo.
 - **`Standalone worker requires QUEUE_DRIVER=bullmq`** - `npm run worker`
   inline queue ke saath kaam nahi karta (jobs process-local hote hain).
-- **429 on `/auth`** - auth rate limit (50/15 min). `.env` mein
+- **429 on `/auth`** - auth rate limit (10 failed requests/15 min). `.env` mein
   `AUTH_RATE_LIMIT_MAX` badlo, test mein yeh already off hota hai.
+- **Google sign-in unavailable** - configure the same `GOOGLE_CLIENT_ID` in
+  `Backend/.env` and `VITE_GOOGLE_CLIENT_ID` in `Frontend/.env`; add the local
+  frontend origin to the OAuth client’s authorized JavaScript origins.
 - **`JWT_SECRET is not set` warning** - development only; production mein app
   boot hi nahi hogi bina secret ke.
 - **401 har jagah** - token expire ho gaya ya `Authorization: Bearer <token>`

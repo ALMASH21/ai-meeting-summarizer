@@ -73,7 +73,7 @@ export function Topbar({ onMenu }: { onMenu: () => void }) {
         </button>
 
         <Link to="/settings" aria-label="Open profile settings" className="rounded-full focus-ring">
-          <Avatar name={user?.name ?? 'You'} size="md" />
+          <Avatar name={user?.name ?? 'You'} imageUrl={user?.avatar} size="md" />
         </Link>
       </div>
     </header>

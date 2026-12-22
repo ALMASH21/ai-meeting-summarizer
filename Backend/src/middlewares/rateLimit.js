@@ -3,8 +3,8 @@
  *
  * Two limiters:
  *   apiLimiter - generous, applied to /api (protects against scrapers/spikes).
- *   authLimiter - strict, applied to /api/v1/auth (brute-force protection for
- *                 register/login). 429 responses use our standard envelope.
+ *   authLimiter - strict, applied to credential endpoints (brute-force
+ *                 protection for register/login/Google). 429 uses our envelope.
  *
  * Limits come from .env so they can be tuned per environment without a deploy.
  */
@@ -32,9 +32,18 @@ const authLimiter = rateLimit({
   max: config.limits.authRateMax,
   standardHeaders: true,
   legacyHeaders: false,
-  // Skip successful requests so a good password is not penalised later.
+  skipSuccessfulRequests: true,
   handler: (_req, res) =>
     res.status(429).json(tooMany(config.limits.authRateMax)),
 });
 
-module.exports = { apiLimiter, authLimiter };
+const passwordResetRequestLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: config.limits.passwordResetMax,
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: (_req, res) =>
+    res.status(429).json(tooMany(config.limits.passwordResetMax)),
+});
+
+module.exports = { apiLimiter, authLimiter, passwordResetRequestLimiter };

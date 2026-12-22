@@ -14,7 +14,15 @@ const logger = require('../utils/logger');
 
 async function socketAuth(socket, next) {
   try {
-    const token = socket.handshake.auth?.token || socket.handshake.headers?.authorization;
+    const cookieHeader = socket.handshake.headers?.cookie || '';
+    const cookieToken = cookieHeader
+      .split(';')
+      .map((part) => part.trim())
+      .find((part) => part.startsWith('meetly_token='))
+      ?.slice('meetly_token='.length);
+    const token = socket.handshake.auth?.token
+      || socket.handshake.headers?.authorization
+      || cookieToken;
     if (!token) {
       return next(new Error('Authentication required. Provide { auth: { token } }.'));
     }

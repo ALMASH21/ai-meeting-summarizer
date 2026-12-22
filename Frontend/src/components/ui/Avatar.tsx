@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { avatarColor, initials } from '../../utils/format'
 import { cn } from '../../utils/cn'
 
@@ -11,24 +12,38 @@ const SIZES = {
 
 interface AvatarProps {
   name: string
+  imageUrl?: string | null
   size?: keyof typeof SIZES
   className?: string
   ring?: boolean
 }
 
-export function Avatar({ name, size = 'md', className, ring = false }: AvatarProps) {
+export function Avatar({ name, imageUrl, size = 'md', className, ring = false }: AvatarProps) {
+  const [failedImageUrl, setFailedImageUrl] = useState<string | null>(null)
+  const photoUrl = imageUrl && imageUrl !== failedImageUrl ? imageUrl : null
+
   return (
     <span
       title={name}
       className={cn(
-        'inline-flex shrink-0 items-center justify-center rounded-full border border-ink/5 font-semibold uppercase tracking-[0.02em]',
+        'relative inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full border border-ink/5 font-semibold uppercase tracking-[0.02em]',
         SIZES[size],
         avatarColor(name),
         ring && 'ring-2 ring-paper-soft',
         className,
       )}
     >
-      {initials(name)}
+      {photoUrl ? (
+        <img
+          src={photoUrl}
+          alt=""
+          referrerPolicy="no-referrer"
+          onError={() => setFailedImageUrl(photoUrl)}
+          className="absolute inset-0 h-full w-full object-cover"
+        />
+      ) : (
+        initials(name)
+      )}
     </span>
   )
 }

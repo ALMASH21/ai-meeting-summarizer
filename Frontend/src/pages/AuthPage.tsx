@@ -1,11 +1,37 @@
-import { useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
-import { ArrowRight, CheckCircle2, Loader2, ShieldCheck, Sparkles } from 'lucide-react'
+import { ArrowRight, CheckCircle2, Eye, EyeOff, Loader2, ShieldCheck, Sparkles } from 'lucide-react'
+import { Link } from 'react-router-dom'
 import { Logo } from '../components/layout/Logo'
 import { Button } from '../components/ui/Button'
 import { Card } from '../components/ui/Card'
 import { Input, Label } from '../components/ui/Field'
 import { useAuth } from '../hooks/useAuth'
+
+declare global {
+  interface Window {
+    google?: {
+      accounts: {
+        id: {
+          initialize: (options: {
+            client_id: string
+            callback: (response: { credential: string }) => void
+          }) => void
+          renderButton: (
+            parent: HTMLElement,
+            options: {
+              theme: 'outline'
+              size: 'large'
+              text: 'signin_with'
+              shape: 'rectangular'
+              width: number
+            },
+          ) => void
+        }
+      }
+    }
+  }
+}
 
 type Mode = 'login' | 'register'
 
@@ -16,13 +42,16 @@ const HIGHLIGHTS = [
 ]
 
 export function AuthPage() {
-  const { login, register } = useAuth()
+  const { login, register, loginWithGoogle } = useAuth()
+  const googleButtonRef = useRef<HTMLDivElement>(null)
   const [mode, setMode] = useState<Mode>('login')
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
+  const googleClientId = import.meta.env.VITE_GOOGLE_CLIENT_ID
 
   const isRegister = mode === 'register'
 
@@ -31,6 +60,7 @@ export function AuthPage() {
     setMode(next)
     setError(null)
     setPassword('')
+    setShowPassword(false)
   }
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
@@ -74,6 +104,69 @@ export function AuthPage() {
       setSubmitting(false)
     }
   }
+
+  const handleGoogleCredential = useCallback(async (credential: string) => {
+    if (!credential) {
+      setError('Google sign-in did not return a credential. Please try again.')
+      return
+    }
+
+    setSubmitting(true)
+    setError(null)
+    try {
+      await loginWithGoogle(credential)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Google sign-in failed. Please try again.')
+    } finally {
+      setSubmitting(false)
+    }
+  }, [loginWithGoogle])
+
+  useEffect(() => {
+    const button = googleButtonRef.current
+    if (!button || !googleClientId) return
+
+    let cancelled = false
+    const renderGoogleButton = () => {
+      if (cancelled || !window.google?.accounts.id) return
+      window.google.accounts.id.initialize({
+        client_id: googleClientId,
+        callback: ({ credential }) => void handleGoogleCredential(credential),
+      })
+      window.google.accounts.id.renderButton(button, {
+        theme: 'outline',
+        size: 'large',
+        text: 'signin_with',
+        shape: 'rectangular',
+        width: Math.min(button.clientWidth || 320, 400),
+      })
+    }
+    const handleScriptError = () => {
+      setError('Could not load Google sign-in. Please refresh and try again.')
+    }
+
+    let script = document.querySelector<HTMLScriptElement>('script[data-google-identity]')
+    if (window.google?.accounts.id) {
+      renderGoogleButton()
+    } else {
+      if (!script) {
+        script = document.createElement('script')
+        script.src = 'https://accounts.google.com/gsi/client'
+        script.async = true
+        script.defer = true
+        script.dataset.googleIdentity = 'true'
+      }
+      script.addEventListener('load', renderGoogleButton)
+      script.addEventListener('error', handleScriptError)
+      if (!script.isConnected) document.head.appendChild(script)
+    }
+
+    return () => {
+      cancelled = true
+      script?.removeEventListener('load', renderGoogleButton)
+      script?.removeEventListener('error', handleScriptError)
+    }
+  }, [googleClientId, handleGoogleCredential])
 
   return (
     <div className="flex min-h-dvh flex-col bg-paper">
@@ -122,14 +215,14 @@ export function AuthPage() {
               </h1>
             </div>
 
-            <div className="mt-5 flex rounded-full border border-line bg-paper-soft p-1 lg:mt-0" role="tablist" aria-label="Authentication mode">
+            <div className="relative mt-5 flex rounded-full border border-line bg-paper-soft p-1 lg:mt-0" role="tablist" aria-label="Authentication mode">
               <button
                 type="button"
                 role="tab"
                 aria-selected={!isRegister}
                 onClick={() => switchMode('login')}
-                className={`h-9 flex-1 rounded-full text-[12px] font-medium transition-all ${
-                  !isRegister ? 'bg-surface text-ink shadow-sm' : 'text-ink-muted hover:text-ink'
+                className={`h-9 flex-1 rounded-full text-[12px] font-medium transition-colors duration-300 ${
+                  !isRegister ? 'border border-accent/30 bg-[#E8B49B] text-accent-deep shadow-sm' : 'border border-transparent text-ink-muted'
                 }`}
               >
                 Sign in
@@ -139,24 +232,31 @@ export function AuthPage() {
                 role="tab"
                 aria-selected={isRegister}
                 onClick={() => switchMode('register')}
-                className={`h-9 flex-1 rounded-full text-[12px] font-medium transition-all ${
-                  isRegister ? 'bg-surface text-ink shadow-sm' : 'text-ink-muted hover:text-ink'
+                className={`h-9 flex-1 rounded-full text-[12px] font-medium transition-colors duration-300 ${
+                  isRegister ? 'border border-accent/30 bg-[#E8B49B] text-accent-deep shadow-sm' : 'border border-transparent text-ink-muted'
                 }`}
               >
                 Create account
               </button>
             </div>
 
-            <h2 className="mt-6 font-serif text-[28px] leading-tight tracking-[-0.02em] text-ink">
-              {isRegister ? 'Create your workspace' : 'Welcome back'}
-            </h2>
-            <p className="mt-1.5 text-[12.5px] leading-5 text-ink-muted">
-              {isRegister
-                ? 'A few details and your meeting library is ready.'
-                : 'Sign in to open your meetings, notes, and action items.'}
-            </p>
+            <div key={`heading-${mode}`} className="auth-mode-enter">
+              <h2 className="mt-6 font-serif text-[28px] leading-tight tracking-[-0.02em] text-ink">
+                {isRegister ? 'Create your workspace' : 'Welcome back'}
+              </h2>
+              <p className="mt-1.5 text-[12.5px] leading-5 text-ink-muted">
+                {isRegister
+                  ? 'A few details and your meeting library is ready.'
+                  : 'Sign in to open your meetings, notes, and action items.'}
+              </p>
+            </div>
 
-            <form onSubmit={(event) => void submit(event)} noValidate className="mt-6 space-y-4">
+            <form
+              key={`form-${mode}`}
+              onSubmit={(event) => void submit(event)}
+              noValidate
+              className="auth-mode-enter mt-6 space-y-4"
+            >
               {isRegister ? (
                 <div>
                   <Label htmlFor="auth-name" className="mb-1.5">
@@ -170,7 +270,7 @@ export function AuthPage() {
                       setName(event.target.value)
                       setError(null)
                     }}
-                    placeholder="Alex Morgan"
+                    placeholder="Enter your name"
                     autoComplete="name"
                     maxLength={100}
                     disabled={submitting}
@@ -191,34 +291,55 @@ export function AuthPage() {
                     setEmail(event.target.value)
                     setError(null)
                   }}
-                  placeholder="you@company.com"
+                  placeholder="Enter your email address"
                   autoComplete="email"
                   disabled={submitting}
                 />
               </div>
 
               <div>
-                <Label htmlFor="auth-password" className="mb-1.5">
-                  Password
-                </Label>
-                <Input
-                  id="auth-password"
-                  name="password"
-                  type="password"
-                  value={password}
-                  onChange={(event) => {
-                    setPassword(event.target.value)
-                    setError(null)
-                  }}
-                  placeholder={isRegister ? 'At least 8 characters' : 'Your password'}
-                  autoComplete={isRegister ? 'new-password' : 'current-password'}
-                  minLength={isRegister ? 8 : undefined}
-                  maxLength={72}
-                  disabled={submitting}
-                />
+                <div className="mb-1.5 flex items-center justify-between">
+                  <Label htmlFor="auth-password">Password</Label>
+                  {!isRegister ? (
+                    <Link
+                      to="/forgot-password"
+                      className="text-[11px] font-medium text-accent-deep underline-offset-2 hover:underline"
+                    >
+                      Forgot password?
+                    </Link>
+                  ) : null}
+                </div>
+                <div className="relative">
+                  <Input
+                    id="auth-password"
+                    name="password"
+                    type={showPassword ? 'text' : 'password'}
+                    value={password}
+                    onChange={(event) => {
+                      setPassword(event.target.value)
+                      setError(null)
+                    }}
+                    placeholder={isRegister ? 'At least 8 characters' : 'Your password'}
+                    autoComplete={isRegister ? 'new-password' : 'current-password'}
+                    minLength={isRegister ? 8 : undefined}
+                    maxLength={72}
+                    disabled={submitting}
+                    className="pr-11"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((visible) => !visible)}
+                    disabled={submitting}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    aria-pressed={showPassword}
+                    className="absolute right-2.5 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-lg text-ink-faint transition-colors hover:bg-paper-soft hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
                 {isRegister ? (
                   <p className="mt-1.5 text-[11px] leading-4 text-ink-muted">
-                    Use 8–72 characters. The backend stores only a bcrypt hash.
+                    Use 8–72 characters. Avoid reusing a password from another account.
                   </p>
                 ) : null}
               </div>
@@ -248,6 +369,31 @@ export function AuthPage() {
               </Button>
             </form>
 
+            <div className="mt-5">
+              <div className="flex items-center gap-3 text-[10px] uppercase tracking-[0.12em] text-ink-faint">
+                <span className="h-px flex-1 bg-line" />
+                or continue with
+                <span className="h-px flex-1 bg-line" />
+              </div>
+              {googleClientId ? (
+                <div ref={googleButtonRef} className="mt-4 flex min-h-10 justify-center" />
+              ) : (
+                <div className="mt-4">
+                  <button
+                    type="button"
+                    disabled
+                    className="flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-line bg-surface text-[12px] font-medium text-ink-muted"
+                  >
+                    <GoogleMark />
+                    Sign in with Google
+                  </button>
+                  <p className="mt-2 text-center text-[10px] text-ink-faint">
+                    Add VITE_GOOGLE_CLIENT_ID to enable Google sign-in.
+                  </p>
+                </div>
+              )}
+            </div>
+
             <p className="mt-5 text-center text-[11.5px] text-ink-muted">
               {isRegister ? 'Already have an account?' : 'New to Meetly?'}{' '}
               <button
@@ -262,5 +408,16 @@ export function AuthPage() {
         </div>
       </main>
     </div>
+  )
+}
+
+function GoogleMark() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 48 48" className="h-4 w-4">
+      <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5Z" transform="translate(0 4)" />
+      <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.73 7.18l7.65 5.93c4.47-4.13 7.12-10.2 7.12-17.58Z" transform="translate(0 4)" />
+      <path fill="#FBBC05" d="M10.53 28.59a14.4 14.4 0 0 1 0-9.18l-7.98-6.19a23.9 23.9 0 0 0 0 21.56l7.98-6.19Z" transform="translate(0 4)" />
+      <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.9-5.8l-7.65-5.93c-2.13 1.43-4.86 2.28-8.25 2.28-6.26 0-11.57-4.22-13.46-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48Z" transform="translate(0 -4)" />
+    </svg>
   )
 }

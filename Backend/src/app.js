@@ -10,6 +10,7 @@
  *   -> routes -> 404 -> centralized error handler
  */
 const express = require('express');
+const cookieParser = require('cookie-parser');
 const helmet = require('helmet');
 const config = require('./config/env');
 const cors = require('./middlewares/cors');
@@ -37,6 +38,7 @@ function createApp() {
   // Body parsing with a hard size cap (also enforced by limits.body).
   app.use(express.json({ limit: config.limits.body }));
   app.use(express.urlencoded({ extended: true, limit: config.limits.body }));
+  app.use(cookieParser());
 
   app.use(requestLogger);
 

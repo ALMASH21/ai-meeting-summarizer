@@ -20,6 +20,7 @@ function defaultCode(statusCode) {
     409: 'conflict',
     413: 'payload_too_large',
     429: 'too_many_requests',
+    503: 'service_unavailable',
   };
   return map[statusCode] || 'internal_error';
 }
@@ -83,6 +84,12 @@ class TooManyRequestsError extends AppError {
   }
 }
 
+class ServiceUnavailableError extends AppError {
+  constructor(message = 'Service temporarily unavailable') {
+    super(message, 503, 'service_unavailable');
+  }
+}
+
 class InternalError extends AppError {
   constructor(message = 'Something went wrong') {
     super(message, 500, 'internal_error');
@@ -103,6 +110,7 @@ module.exports = {
   NotFoundError,
   ConflictError,
   TooManyRequestsError,
+  ServiceUnavailableError,
   InternalError,
   ok,
 };

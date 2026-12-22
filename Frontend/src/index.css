@@ -120,4 +120,19 @@
   .text-pretty {
     text-wrap: pretty;
   }
+
+  .auth-mode-enter {
+    animation: auth-mode-enter 280ms ease-out both;
+  }
+
+  @keyframes auth-mode-enter {
+    from {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
 }

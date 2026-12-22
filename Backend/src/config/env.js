@@ -64,11 +64,23 @@ if (AI_PROVIDER === 'openai' && !process.env.OPENAI_API_KEY) {
 
 // --- Phase 6: audio object storage ------------------------------------------
 const STORAGE_DRIVER = (process.env.STORAGE_DRIVER || 'local').toLowerCase();
-if (STORAGE_DRIVER !== 'local' && STORAGE_DRIVER !== 's3') {
-  throw new Error(`[config] Unknown STORAGE_DRIVER "${STORAGE_DRIVER}" (expected local|s3)`);
+if (!['local', 's3', 'cloudinary'].includes(STORAGE_DRIVER)) {
+  throw new Error(
+    `[config] Unknown STORAGE_DRIVER "${STORAGE_DRIVER}" (expected local|s3|cloudinary)`
+  );
 }
 if (STORAGE_DRIVER === 's3' && !process.env.S3_BUCKET) {
   throw new Error('[config] STORAGE_DRIVER=s3 requires S3_BUCKET in the environment (.env)');
+}
+if (
+  STORAGE_DRIVER === 'cloudinary' &&
+  (!process.env.CLOUDINARY_CLOUD_NAME ||
+    !process.env.CLOUDINARY_API_KEY ||
+    !process.env.CLOUDINARY_API_SECRET)
+) {
+  throw new Error(
+    '[config] STORAGE_DRIVER=cloudinary requires CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, and CLOUDINARY_API_SECRET in the environment (.env)'
+  );
 }
 
 // Development/test fallback secret. It is intentionally insecure and loud:
@@ -122,6 +134,10 @@ module.exports = {
     expiresIn: process.env.JWT_EXPIRES_IN || '7d',
   },
 
+  google: {
+    clientId: process.env.GOOGLE_CLIENT_ID || '',
+  },
+
   cors: {
     origin: parseOrigins(process.env.CORS_ORIGIN),
     credentials: true,
@@ -133,7 +149,8 @@ module.exports = {
     rateWindowMs: int(process.env.RATE_LIMIT_WINDOW_MS, 15 * 60 * 1000),
     rateMax: int(process.env.RATE_LIMIT_MAX, 300),
     // Stricter limiter for the auth endpoints (brute-force protection).
-    authRateMax: int(process.env.AUTH_RATE_LIMIT_MAX, 50),
+    authRateMax: int(process.env.AUTH_RATE_LIMIT_MAX, 10),
+    passwordResetMax: int(process.env.PASSWORD_RESET_RATE_LIMIT_MAX, 5),
   },
 
   /**
@@ -190,7 +207,8 @@ module.exports = {
 
   /**
    * Audio storage (Phase 6). `local` writes to STORAGE_LOCAL_DIR (default
-   * `storage/`); `s3` uses any S3-compatible endpoint (AWS, MinIO, R2).
+   * `storage/`); `s3` uses S3-compatible storage; `cloudinary` stores
+   * authenticated audio assets.
    * Failed recordings are always kept for retry; successful ones are deleted
    * unless KEEP_AUDIO=true.
    */
@@ -205,6 +223,24 @@ module.exports = {
       accessKeyId: process.env.S3_ACCESS_KEY_ID,
       secretAccessKey: process.env.S3_SECRET_ACCESS_KEY,
       forcePathStyle: bool(process.env.S3_FORCE_PATH_STYLE, false),
+    },
+    cloudinary: {
+      cloudName: process.env.CLOUDINARY_CLOUD_NAME,
+      apiKey: process.env.CLOUDINARY_API_KEY,
+      apiSecret: process.env.CLOUDINARY_API_SECRET,
+    },
+  },
+
+  frontendUrl: process.env.FRONTEND_URL || 'http://localhost:5173',
+
+  email: {
+    smtp: {
+      host: process.env.SMTP_HOST,
+      port: int(process.env.SMTP_PORT, 587),
+      secure: bool(process.env.SMTP_SECURE, Number(process.env.SMTP_PORT) === 465),
+      user: process.env.SMTP_USER,
+      password: process.env.SMTP_PASS,
+      from: process.env.SMTP_FROM || process.env.SMTP_USER,
     },
   },
 

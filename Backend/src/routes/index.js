@@ -7,7 +7,7 @@
 const mongoose = require('mongoose');
 const router = require('express').Router();
 const config = require('../config/env');
-const { apiLimiter, authLimiter } = require('../middlewares/rateLimit');
+const { apiLimiter } = require('../middlewares/rateLimit');
 const { protect } = require('../middlewares/auth');
 const { queueStatus } = require('../services/queue');
 const metrics = require('../utils/metrics');
@@ -39,7 +39,7 @@ router.get('/metrics', protect, (_req, res) => {
   res.status(200).json({ success: true, data: metrics.snapshot() });
 });
 
-router.use('/auth', authLimiter, authRoutes);
+router.use('/auth', authRoutes);
 router.use('/meetings', meetingRoutes);
 
 module.exports = router;

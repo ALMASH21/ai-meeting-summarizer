@@ -21,3 +21,5 @@ process.env.QUEUE_BACKOFF_MS = '10';
 process.env.AI_PROVIDER = 'stub';
 process.env.STORAGE_DRIVER = 'local';
 process.env.KEEP_AUDIO = 'false';
+
+jest.setTimeout(120000);

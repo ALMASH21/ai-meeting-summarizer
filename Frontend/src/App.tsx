@@ -1,5 +1,5 @@
 import { Loader2 } from 'lucide-react'
-import { BrowserRouter, Route, Routes } from 'react-router-dom'
+import { BrowserRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { AppLayout } from './layouts/AppLayout'
 import { DashboardPage } from './pages/DashboardPage'
 import { RecordingPage } from './pages/RecordingPage'
@@ -10,6 +10,7 @@ import { ActionItemsPage } from './pages/ActionItemsPage'
 import { SettingsPage } from './pages/SettingsPage'
 import { NotFoundPage } from './pages/NotFoundPage'
 import { AuthPage } from './pages/AuthPage'
+import { ForgotPasswordPage, ResetPasswordPage } from './pages/PasswordResetPage'
 import { Logo } from './components/layout/Logo'
 import { MeetingsProvider } from './hooks/useMeetings'
 import { AuthProvider, useAuth } from './hooks/useAuth'
@@ -49,6 +50,9 @@ function Workspace() {
 
 function AuthGate() {
   const { user, loading } = useAuth()
+  const { pathname } = useLocation()
+  if (pathname === '/forgot-password') return <ForgotPasswordPage />
+  if (pathname === '/reset-password') return <ResetPasswordPage />
   if (loading) return <BootScreen />
   if (!user) return <AuthPage />
   return <Workspace />

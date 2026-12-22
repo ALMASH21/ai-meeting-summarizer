@@ -1,7 +1,6 @@
 import { useState } from 'react'
 import { AlertTriangle, Download, LogOut, Shield } from 'lucide-react'
 import { SectionCard, SettingRow } from './Section'
-import { Badge } from '../ui/Badge'
 import { Button } from '../ui/Button'
 import { Input, Label } from '../ui/Field'
 import { Modal } from '../ui/Modal'
@@ -18,7 +17,6 @@ export function AccountSection() {
 
   const totalSeconds = meetings.reduce((total, meeting) => total + meeting.duration, 0)
   const hours = (totalSeconds / 3600).toFixed(1)
-  const roleLabel = user?.role === 'admin' ? 'Admin' : 'Member'
   const workspaceName = user?.name ? `${user.name.trim().split(/\s+/)[0]}'s workspace` : 'My workspace'
 
   const exportData = () => {
@@ -40,8 +38,7 @@ export function AccountSection() {
         <div className="rounded-2xl border border-accent/20 bg-accent-wash p-4 sm:p-5">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
-              <Badge tone="brand">{roleLabel}</Badge>
-              <p className="mt-2.5 font-serif text-[22px] leading-tight tracking-[-0.015em] text-accent-deep">
+              <p className="font-serif text-[22px] leading-tight tracking-[-0.015em] text-accent-deep">
                 {user?.name ?? 'Your account'}
               </p>
               <p className="mt-0.5 font-mono text-[9.5px] uppercase tracking-[0.08em] text-accent-deep/70">

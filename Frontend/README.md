@@ -8,7 +8,7 @@ Recharts.
 
 | Area | Status |
 | --- | --- |
-| Accounts: register, sign in, session restore (`GET /auth/me`), sign out | **Real** — JWT stored in `localStorage` under `meetly.token.v1` |
+| Accounts: register, sign in, password reset, session restore (`GET /auth/me`), sign out | **Real** — JWT stored in `localStorage` under `meetly.token.v1` |
 | Meetings list, create, read, update (title, notes, …), delete | **Real** — `GET/POST/PATCH/DELETE /api/v1/meetings` |
 | Action items: toggle, edit (task, assignee, due date, completed), delete, add | **Real** — `/api/v1/meetings/:id/action-items` |
 | Summary regeneration | **Real** — `POST /api/v1/meetings/:id/summary { force: true }`, then polls the meeting until the backend summariser finishes (`summaryStatus` → `completed` / `failed`) |
@@ -42,8 +42,12 @@ Environment variables (`.env`, see `.env.example`):
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `VITE_API_BASE_URL` | `http://localhost:5000/api/v1` | Base URL of the Meetly backend API (include `/api/v1`) |
+| `VITE_GOOGLE_CLIENT_ID` | — | Google OAuth 2.0 Web client ID for Google sign-in |
 
-Restart the dev server after changing `.env`.
+Set the same Google OAuth 2.0 Web client ID as `GOOGLE_CLIENT_ID` in
+`Backend/.env`. Add `http://localhost:5173` as an authorized JavaScript origin
+for local development in Google Cloud Console. Restart both servers after
+changing environment files.
 
 ## Scripts
 
@@ -89,8 +93,8 @@ src/
     useMeetings.tsx       API-backed meetings + action items store
     useRecordingSimulation.ts  Simulated recording state machine
     useToast.tsx          Toast notifications
-  pages/                  Dashboard, Auth, Recording, Summary, Meetings,
-                          Notes, ActionItems, Settings, NotFound
+  pages/                  Dashboard, Auth, PasswordReset, Recording, Summary,
+                          Meetings, Notes, ActionItems, Settings, NotFound
   layouts/AppLayout.tsx   Sidebar + topbar + routed outlet + load-error banner
   components/             ui primitives + dashboard, meetings, recording,
                           summary, actions, settings feature folders

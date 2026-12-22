@@ -39,11 +39,9 @@ async function authenticateToken(token) {
 async function protect(req, _res, next) {
   try {
     const header = req.headers.authorization || '';
-    if (!header.startsWith('Bearer ')) {
-      throw new UnauthorizedError('Authentication required. Provide a Bearer token.');
-    }
-
-    const token = header.slice('Bearer '.length).trim();
+    const bearerToken = header.startsWith('Bearer ') ? header.slice('Bearer '.length).trim() : null;
+    const token = req.cookies?.meetly_token || bearerToken;
+    if (!token) throw new UnauthorizedError('Authentication required.');
     req.user = await authenticateToken(token);
     return next();
   } catch (err) {
