@@ -1,6 +1,7 @@
 # Dependencies
 node_modules/
-storage/
+# Runtime audio output only - anchored so src/services/storage/ stays tracked
+/storage/
 
 # Secrets - NEVER commit real environment files
 .env
