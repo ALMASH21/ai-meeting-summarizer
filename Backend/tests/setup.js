@@ -19,6 +19,7 @@ process.env.QUEUE_DRIVER = 'inline';
 process.env.QUEUE_ATTEMPTS = '2'; // enough to prove retries, fast to finish
 process.env.QUEUE_BACKOFF_MS = '10';
 process.env.AI_PROVIDER = 'stub';
+process.env.STT_PROVIDER = 'stub';
 process.env.STORAGE_DRIVER = 'local';
 process.env.KEEP_AUDIO = 'false';
 
