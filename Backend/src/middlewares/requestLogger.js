@@ -16,6 +16,17 @@ function requestLogger(req, res, next) {
     metrics.inc('http_requests_total');
     if (res.statusCode >= 500) metrics.inc('http_errors_total');
 
+    // Auth diagnostics: booleans only, never cookie/token values.
+    const isAuthRequest = req.originalUrl.startsWith('/api/v1/auth');
+    const authMeta =
+      isAuthRequest || res.statusCode === 401
+        ? {
+            hasSessionCookie: Boolean(req.cookies?.meetly_token),
+            hasBearerToken: Boolean(req.headers.authorization?.startsWith('Bearer ')),
+            origin: req.headers.origin,
+          }
+        : {};
+
     logger.info('HTTP request', {
       requestId: req.id,
       method: req.method,
@@ -23,6 +34,7 @@ function requestLogger(req, res, next) {
       status: res.statusCode,
       durationMs: Math.round(durationMs * 10) / 10,
       userId: req.user?.id,
+      ...authMeta,
     });
   });
 

@@ -14,7 +14,12 @@ import type {
  * `{ success, data, meta? }` envelope and turns failures into an `ApiError`
  * carrying the backend's message, status, and stable error code.
  */
-const DEFAULT_API_BASE_URL = 'http://localhost:5000/api/v1'
+// Local dev talks to the local API directly; production defaults to a
+// same-origin /api/v1 path (proxied by Frontend/vercel.json) so a missing
+// VITE_API_BASE_URL can never accidentally send users to localhost.
+const DEFAULT_API_BASE_URL = import.meta.env.DEV
+  ? 'http://localhost:5000/api/v1'
+  : '/api/v1'
 
 /**
  * The backend mounts every REST route under /api/v1 (see Backend/src/app.js),

@@ -8,6 +8,7 @@ const authController = require('../controllers/authController');
 const validate = require('../middlewares/validate');
 const { authLimiter, passwordResetRequestLimiter } = require('../middlewares/rateLimit');
 const { protect } = require('../middlewares/auth');
+const { clearSessionCookie } = require('../utils/sessionCookie');
 const {
   registerRules,
   loginRules,
@@ -35,11 +36,7 @@ router.post(
 );
 router.get('/me', protect, authController.me);
 router.post('/logout', protect, (req, res) => {
-  res.clearCookie('meetly_token', {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === 'production',
-    sameSite: 'lax',
-  });
+  clearSessionCookie(res);
   res.status(200).json({ success: true, data: { message: 'Signed out successfully.' } });
 });
 

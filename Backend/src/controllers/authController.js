@@ -8,16 +8,7 @@
 const asyncHandler = require('../utils/asyncHandler');
 const { ok } = require('../utils/errors');
 const authService = require('../services/authService');
-const config = require('../config/env');
-
-function setSessionCookie(res, token) {
-  res.cookie('meetly_token', token, {
-    httpOnly: true,
-    secure: config.isProduction,
-    sameSite: 'lax',
-    maxAge: 7 * 24 * 60 * 60 * 1000,
-  });
-}
+const { setSessionCookie } = require('../utils/sessionCookie');
 
 /** POST /api/v1/auth/register */
 const register = asyncHandler(async (req, res) => {
