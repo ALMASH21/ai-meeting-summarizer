@@ -14,10 +14,19 @@ import type {
  * `{ success, data, meta? }` envelope and turns failures into an `ApiError`
  * carrying the backend's message, status, and stable error code.
  */
-const BASE_URL = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000/api/v1').replace(
-  /\/+$/,
-  '',
-)
+const DEFAULT_API_BASE_URL = 'http://localhost:5000/api/v1'
+
+/**
+ * The backend mounts every REST route under /api/v1 (see Backend/src/app.js),
+ * so a bare origin such as https://meetly-api.onrender.com must still resolve
+ * to https://meetly-api.onrender.com/api/v1 rather than /auth/... -> 404.
+ */
+function resolveApiBaseUrl(raw: string | undefined): string {
+  const base = (raw || DEFAULT_API_BASE_URL).replace(/\/+$/, '')
+  return base.endsWith('/api/v1') ? base : `${base}/api/v1`
+}
+
+const BASE_URL = resolveApiBaseUrl(import.meta.env.VITE_API_BASE_URL)
 
 export class ApiError extends Error {
   status: number
